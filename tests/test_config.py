@@ -3,7 +3,6 @@
 import importlib
 import shutil
 import subprocess
-from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -12,29 +11,7 @@ from rag.config import ConfigError, Settings, get_settings, load_settings
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
-SETTING_ENV_VARS = [
-    "OPENROUTER_API_KEY",
-    "OPENROUTER_MODEL",
-    "MODEL",
-    "REQUEST_TIMEOUT_SECONDS",
-    "DATA_DIR",
-    "INDEX_DIR",
-    "EMBEDDING_MODEL",
-    "RERANKER_MODEL",
-    "CHUNK_SIZE",
-    "CHUNK_OVERLAP",
-]
-
-
-@pytest.fixture(autouse=True)
-def isolated_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
-    """Keep the developer's real environment and `.env` out of every test."""
-    for name in SETTING_ENV_VARS:
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.chdir(tmp_path)
-    get_settings.cache_clear()
-    yield
-    get_settings.cache_clear()
+# Environment isolation for every test lives in conftest.py.
 
 
 def test_defaults_load_without_env() -> None:
@@ -49,6 +26,15 @@ def test_defaults_load_without_env() -> None:
     assert settings.reranker_model == "cross-encoder/ms-marco-MiniLM-L-6-v2"
     assert settings.chunk_size == 800
     assert settings.chunk_overlap == 100
+    assert settings.exclude_patterns == ()
+    assert settings.max_files == 2000
+    assert settings.max_file_bytes == 2_000_000
+
+
+def test_exclude_patterns_from_environment_json(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EXCLUDE_PATTERNS", '["a/*.md", "b.md"]')
+
+    assert load_settings(env_file=None).exclude_patterns == ("a/*.md", "b.md")
 
 
 def test_environment_variables_override_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -180,7 +166,7 @@ def test_overlap_must_be_smaller_than_chunk_size(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setenv("CHUNK_SIZE", "100")
     monkeypatch.setenv("CHUNK_OVERLAP", "100")
 
-    with pytest.raises(ConfigError, match="CHUNK_OVERLAP must be smaller than CHUNK_SIZE"):
+    with pytest.raises(ConfigError, match="chunk overlap must be at least 0 and smaller"):
         load_settings(env_file=None)
 
 
@@ -201,7 +187,17 @@ def test_secret_is_hidden_in_repr_and_errors(monkeypatch: pytest.MonkeyPatch) ->
 
 
 @pytest.mark.parametrize(
-    "module", ["rag", "rag.config", "rag.ingest", "rag.retrieve", "rag.llm", "rag.answer"]
+    "module",
+    [
+        "rag",
+        "rag.config",
+        "rag.models",
+        "rag.chunking",
+        "rag.ingest",
+        "rag.retrieve",
+        "rag.llm",
+        "rag.answer",
+    ],
 )
 def test_package_modules_import(module: str) -> None:
     assert importlib.import_module(module) is not None

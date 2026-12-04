@@ -4,6 +4,7 @@ All other modules read settings from here. Secrets are held as `SecretStr` so th
 are not printed by accident in logs, reprs or validation errors.
 """
 
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import Self
@@ -11,22 +12,25 @@ from typing import Self
 from pydantic import Field, SecretStr, ValidationError, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict, SettingsError
 
+from rag.chunking import validate_chunking
+
+DEFAULT_MAX_FILES = 2000
+DEFAULT_MAX_FILE_BYTES = 2_000_000
+
 
 class ConfigError(RuntimeError):
     """Raised when settings are missing or invalid."""
 
 
+@dataclass(frozen=True, slots=True)
 class LLMCredentials:
-    """Validated provider credentials, returned only when the model is needed."""
+    """Validated provider credentials, returned only when the model is needed.
 
-    __slots__ = ("api_key", "model")
+    `api_key` is a SecretStr, so the default repr shows it masked.
+    """
 
-    def __init__(self, api_key: SecretStr, model: str) -> None:
-        self.api_key = api_key
-        self.model = model
-
-    def __repr__(self) -> str:
-        return f"LLMCredentials(api_key=SecretStr('**********'), model={self.model!r})"
+    api_key: SecretStr
+    model: str
 
 
 class Settings(BaseSettings):
@@ -50,6 +54,13 @@ class Settings(BaseSettings):
     data_dir: Path = Path("data")
     index_dir: Path = Path("index")
 
+    # Ingestion. The corpus's own exclusions live in `<data_dir>/exclude.txt`;
+    # these patterns are added to them. Patterns match paths relative to data_dir
+    # with forward slashes; '*' also matches '/'.
+    exclude_patterns: tuple[str, ...] = ()
+    max_files: int = Field(default=DEFAULT_MAX_FILES, gt=0, le=100_000)
+    max_file_bytes: int = Field(default=DEFAULT_MAX_FILE_BYTES, gt=0, le=50_000_000)
+
     # Local models.
     embedding_model: str = Field(default="BAAI/bge-small-en-v1.5", min_length=1)
     reranker_model: str = Field(default="cross-encoder/ms-marco-MiniLM-L-6-v2", min_length=1)
@@ -60,8 +71,7 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _check_chunking(self) -> Self:
-        if self.chunk_overlap >= self.chunk_size:
-            raise ValueError("CHUNK_OVERLAP must be smaller than CHUNK_SIZE")
+        validate_chunking(self.chunk_size, self.chunk_overlap)
         return self
 
     def require_llm(self) -> LLMCredentials:
