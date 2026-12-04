@@ -65,3 +65,34 @@ node_modules/
 info.txt
 
 CLAUDE.md
+# More secrets
+secrets/
+credentials/
+token.json
+
+# Other virtual environment names
+venv/
+env/
+ENV/
+
+# Downloaded model files (fetched at run time, never committed)
+models/
+checkpoints/
+*.safetensors
+*.pt
+*.pth
+*.onnx
+
+# Other vector store folder names
+chroma_db/
+vector_store/
+
+# Raw evaluation runs (commit summaries, not every run)
+evals/runs/
+evals/results/
+*.prof
+
+# Temporary files
+tmp/
+temp/
+*.swo
