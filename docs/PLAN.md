@@ -1,0 +1,282 @@
+# Implementation plan
+
+Documentation Intelligence RAG: answers questions about the FastAPI documentation with citations, or says the documentation does not cover the question.
+
+Build one phase at a time. After each phase: review the code, fix Critical and High findings, run the checks, then commit. Do not start a phase before the previous one is committed. About 21 hours in total, plus the interface and deployment.
+
+## Status
+
+| # | Phase | Hours | Status |
+|---|---|---|---|
+| 1 | Environment, Git, configuration | 1 | Done (`5b22cfd`) |
+| 2 | Markdown loader and heading-aware chunking | 3 | Done, awaiting review and commit |
+| 3 | Embeddings and Chroma storage | 2 | Not started |
+| 4 | Vector search | 1 | Not started |
+| 5 | LLM client, retries, logging | 2 | Not started |
+| 6 | Grounded answers, citations, refusal | 2 | Not started |
+| 7 | Evaluation dataset | 3 | Not started |
+| 8 | Evaluation script: Recall@5, MRR | 2 | Not started |
+| 9 | BM25 and Reciprocal Rank Fusion | 2 | Not started |
+| 10 | Reranking | 1 | Not started |
+| 11 | Chunk-size experiments, final held-out evaluation, answer quality | 2 | Not started |
+| — | Hosting check (after Phase 4), minimal deployment (after Phase 6) | — | Not started |
+| — | Streamlit interface, README, final deployment | — | After Phase 11 |
+
+## Rules for every phase
+
+| Area | Rule |
+|---|---|
+| Ingestion | File count and size limits, no paths outside the data folder, deterministic normalization |
+| Chunking | Chunk text stays an exact slice of the normalized source |
+| Embedding | Batches of fixed size, bounded memory, clear error if the model fails to load |
+| Index | Single writer, build-then-switch, compatibility check before every use |
+| Retrieval | Bounded candidate counts, no duplicate chunks, stable tie-breaking (score, then chunk ID) |
+| RRF | Rank arithmetic tested; output deterministic |
+| Reranker | Runs on CPU; candidate count bounded; memory use measured |
+| LLM | Timeout, at most two retries, limits on prompt and output tokens |
+| Citations | IDs must belong to the retrieved chunks |
+| Evaluation | Dataset version and full configuration saved with every result; per-question failures reported |
+| Streamlit | Models and index loaded once per process and reused across reruns; cache keyed by configuration; no user-specific results in shared caches |
+| Deployment | Secrets in host settings, rate limits, spending cap, memory checked early |
+
+Embedding and reranking run on the machine that runs the application (your laptop now, the host after deployment). Only answer generation is sent to OpenRouter.
+
+Project 1 uses no LangChain or LlamaIndex code. Project 2 uses LangGraph for orchestration and calls this package for retrieval.
+
+## Architecture
+
+```
+Ingestion:  data/*.md -> loader -> heading-aware chunker -> embedder -> Chroma + BM25 index
+Answering:  question -> vector search + BM25 -> RRF -> rerank -> top 5 -> LLM -> citation check -> answer or refusal
+```
+
+| Module | Responsibility | Phase |
+|---|---|---|
+| `rag/config.py` | Settings from environment and `.env` | 1 |
+| `rag/models.py` | Shared data contracts: `Chunk`, `SearchResult`, `Answer`, `EvaluationQuestion` | 2 onward |
+| `rag/chunking.py` | Pure Markdown parsing and splitting, no file access | 2 |
+| `rag/ingest.py` | File loading, then embedding and index storage | 2, 3 |
+| `rag/retrieve.py` | Vector, BM25, hybrid search and reranking | 4, 9, 10 |
+| `rag/llm.py` | The only module that calls OpenRouter | 5 |
+| `rag/answer.py` | Prompt, citation validation, refusal | 6 |
+| `evals/` | Dataset, metrics, experiment runs | 7, 8, 11 |
+| `app.py` | Streamlit interface only, no business logic | Final |
+
+## Phase 1: Environment, Git, configuration (done)
+
+- Python 3.12 with uv, pinned dependencies in `uv.lock` and `requirements.txt`
+- Settings in `rag/config.py`: defaults, environment variables, UTF-8 `.env` (BOM accepted), validation, hidden secrets
+- `require_llm()` checks `OPENROUTER_API_KEY` and `OPENROUTER_MODEL` only when the model is needed
+- pytest, ruff and strict mypy; 38 tests
+
+## Phase 2: Markdown loader and heading-aware chunking
+
+**Goal:** turn the FastAPI docs into chunks with `id`, `text`, `source`, `heading`, `position`.
+
+**Corpus:** FastAPI commit `8e36534` (2026-12-03), `docs/en/docs`, 159 files, 1.5 MB, MIT license. Stored in `data/fastapi/` with `LICENSE` and `SOURCE.md` (commit and date).
+
+Decisions (approved):
+- Exclude `release-notes.md` (737 KB changelog, half the corpus), the two banner snippets and `_llm-test.md` (a test file for the docs' translation tooling), listed in `data/exclude.txt` next to the corpus (the `EXCLUDE_PATTERNS` setting adds more); excluded files are listed in the report
+- Commit the corpus so evaluation quotes stay valid; ruff is configured to never format `data/`
+
+Result on the real corpus (chunk size 800, overlap 100): 155 files loaded, 4 excluded, 0 skipped, front matter removed from 4 files, 1,659 chunks of 44 to 798 characters. Run `uv run python -m rag.ingest` to reproduce.
+
+Corpus features to handle:
+
+| Feature | Handling |
+|---|---|
+| `# Title { #anchor }` headings | Remove the `{ #... }` suffix from the heading name |
+| `# comment` lines inside code blocks | Track code fences; not headings |
+| `{* ../../docs_src/... *}` code includes | Keep the line; the example code is not in the corpus (known limitation) |
+| `/// note ... ///` boxes and code blocks | Avoid splitting inside them where possible |
+| Front matter (`---` block) in 5 files | Exclude from chunks; list in the report |
+| Near-empty `reference/` pages | Keep; known limitation |
+| Lines up to 1,127 characters | Split at whitespace; mid-word only as a last resort |
+| Files without headings | Supported with an empty heading |
+
+Design:
+- Chunk text is an exact slice of the normalized source text (line endings unified, BOM removed), so evidence quotes always match
+- `heading` is the full path, for example `Request Files > Import File`
+- Split by heading, then blank lines, then line ends, then whitespace; overlap only within a section
+- IDs from source path, chunk text and a repeat counter: unchanged chunks keep their ID when other sections change
+- Files sorted; maximum file size and count; links pointing outside `data/` rejected; unreadable and non-UTF-8 files skipped with a reason
+
+Tests: no text lost; size and overlap limits; heading paths and anchors; `#` inside code blocks; empty and heading-less files; oversized sections and long lines; non-UTF-8 files; invalid size and overlap; link outside `data/`; stable IDs across runs; editing one section changes only its IDs; a smoke test on the real corpus.
+
+Out of scope: embeddings and storage (Phase 3).
+
+## Phase 3: Embeddings and Chroma storage
+
+**Goal:** embed chunks with `BAAI/bge-small-en-v1.5` and store them in Chroma.
+
+- Load the model once; same model and preprocessing for documents and queries
+- Validate vector count and dimension
+- Embed in fixed-size batches; clear error if the model cannot be loaded
+- Store `id`, `text`, `source`, `heading`, `position` as metadata
+- Re-ingestion reuses vectors of unchanged chunk IDs instead of embedding them again
+- Clear messages for a missing or empty index; documented rebuild and recovery commands
+
+**Index manifest.** Every index stores a manifest, checked before each use; a mismatch stops with a clear "rebuild the index" message instead of returning wrong results:
+
+| Field | Example |
+|---|---|
+| Index schema version | `1` |
+| Corpus fingerprint | SHA-256 over every included file's path and contents |
+| Embedding model and revision | `BAAI/bge-small-en-v1.5` at a pinned revision |
+| Embedding dimension | `384` |
+| Vector normalization and distance metric | normalized, cosine |
+| Chunking algorithm version, chunk size, overlap, exclude patterns | `1`, `800`, `100`, `[...]` |
+| Chunk count | `1659` |
+| Build time | ISO 8601 UTC |
+
+**Build-then-switch (required).** Ingestion never modifies the active index:
+
+1. Build a complete new index in its own folder.
+2. Validate it: chunk count matches, IDs unique and complete, metadata present, vector dimension correct, manifest written last.
+3. Switch the active pointer (a small file naming the active folder) with one atomic file replace.
+4. Keep the previous index for recovery; delete older ones.
+
+Searches keep using the old index until the switch. A crash at any step leaves the old index active.
+
+**Single writer.** A lock file created with exclusive-create mode guards the whole build-and-switch, holding the process ID and start time. A second ingestion fails at once with a clear message. A lock whose process no longer exists counts as stale and is reported, with a documented command to clear it.
+
+Tests: vector shape; metadata kept; index reopens; repeated run reuses vectors and creates no duplicates; modified file updates the index without stale chunks; empty corpus; every manifest mismatch detected; failure during build leaves the old index active; failure after build but before switch leaves the old index active; second ingestion refused while one runs; stale lock reported; search reads the old index during a rebuild. Unit tests use a fake embedder; one integration test uses the real model.
+
+## Phase 4: Vector search
+
+**Goal:** `search(question, k, mode="hybrid", rerank=True) -> list[SearchResult]`, with vector mode working first.
+
+- Validate the question (not empty, length limit) and `k` (1 to a fixed maximum)
+- `SearchResult` keeps the chunk, score and method; no duplicate chunks
+- Not coupled to Streamlit or the LLM
+- The `mode` and `rerank` parameters exist from the start; modes not built yet raise a clear error
+- Ties broken by chunk ID so results are deterministic
+
+**Package reuse (needed before Project 2).** The package must work when installed into another project:
+
+- Data and index locations come only from explicit settings or function arguments, never from the caller's working directory by accident
+- The package never writes inside its own installed folder
+- The FastAPI corpus is this project's demo data, not part of the reusable package
+
+Tests: five hand-checked questions documented with observations; empty index; invalid `k`; metadata present; ordering by score with stable ties; repeated queries return the same results; a reuse test that installs the package into a temporary project, runs from another folder with explicit paths, and searches successfully.
+
+**Hosting check after Phase 4.** Deploy a minimal search-only build to the chosen free host to measure memory and start-up time with the embedding model, before more is built on top.
+
+## Phase 5: LLM client, retries, logging
+
+**Goal:** a reliable OpenRouter client in `rag/llm.py`.
+
+- Credentials from `require_llm()`; explicit timeout; limits on prompt and output tokens
+- Retry timeouts, rate limits and server errors at most twice with increasing delay; no retry on permanent errors such as an invalid key
+- Handle empty and malformed responses
+- Return a consistent result: text, tokens, cost when available, seconds
+- Log usage without secrets or full prompts
+- Easy to replace with a fake in tests
+
+Tests: success, timeout, retryable failure, permanent failure, retry exhaustion, missing key, malformed response, usage logging. No network in unit tests. A real call is run only with permission and reported as such.
+
+## Phase 6: Grounded answers, citations, refusal
+
+**Goal:** `ask(question) -> Answer` with `text`, `citations`, `found`, `tokens`, `seconds`.
+
+- Retrieve first; if nothing relevant, refuse without calling the model
+- The prompt contains only the retrieved chunks, marked as untrusted data
+- The model must cite chunk IDs; citations not among the retrieved chunks are rejected
+- An answer without citations is rejected or treated as a refusal
+- Instructions inside documents are ignored
+
+Tests: supported question cited; citation IDs valid; unsupported question refused; empty retrieval; missing citations; invented citation detected; provider failure gives a clear error; a document with planted instructions cannot change the behaviour. Spot-check citations on real answers.
+
+**Minimal deployment after Phase 6**, if practical: a command or bare page that answers one question on the host, to check memory, secrets and cost before the final interface. Needs a key you are allowed to use on a hosted app, with a spending limit.
+
+## Phase 7: Evaluation dataset
+
+**Goal:** 50 questions in `evals/questions.jsonl`: 35 `dev`, 15 `heldout`.
+
+- Fields: `question`, `source`, `evidence` (a short exact quote from the source), `split`
+- Mix of exact API identifiers and conceptual questions, wording different from the source, some needing evidence from several sections
+- Each question tagged with a topic (for example `security`, `dependencies`, `deployment`); a topic's closely related questions all go in the same split, so held-out questions are not near-copies of development ones
+- A separate set of at least 10 unanswerable questions for refusal testing, without changing the main schema
+- Validator: format, required fields, split values, evidence found in the normalized source text, no duplicates or near-duplicates, exactly 35/15
+- The dataset file is versioned, and its hash is saved with every result
+
+Tests: valid file passes; each invalid case reported clearly. Held-out questions are never used for tuning.
+
+15 held-out questions is a small sample (one question is about 7 points), so reports give counts alongside percentages.
+
+## Phase 8: Evaluation script
+
+**Goal:** measure Recall@5, MRR and seconds per query.
+
+- **Relevance, stated in every report:** a retrieved chunk is relevant if its `source` equals the question's `source` and its text contains the `evidence` quote exactly, after the same normalization as ingestion. Recall@5 and MRR both use this rule. A quote split across two chunks counts as not found, and such cases are listed separately
+- Metric functions separate from retrieval
+- Per-question failures and totals; results saved as JSON with the settings used
+- `dev` by default; held-out only with an explicit flag
+- Command-line entry point
+
+Tests: metrics on hand-built cases; empty retrieval; evidence never found; rank ordering; latency averaging; output format. Then run and record the vector-only baseline.
+
+## Phase 9: BM25 and Reciprocal Rank Fusion
+
+**Goal:** keyword search plus hybrid search.
+
+- BM25 as an independent component with the same result shape
+- RRF combines ranks, not raw scores, with a configurable constant
+- Deduplicate by chunk ID; metadata kept; modes `vector`, `bm25`, `hybrid`
+- Hybrid becomes the default only if measurements support it
+
+Tests: BM25 finds exact identifiers; RRF arithmetic; a chunk found by one or both methods; duplicates removed; mode selection. Record measured results for vector, BM25 and hybrid.
+
+## Phase 10: Reranking
+
+**Goal:** rerank hybrid candidates with `cross-encoder/ms-marco-MiniLM-L-6-v2`.
+
+- Load once; optional; bounded candidate count
+- Scores matched to the right candidates; metadata kept
+- Added latency recorded; clear errors on model failure
+
+Tests: known example reordered; metadata kept; empty input; disabled reranking keeps order; output size bounded; latency recorded. Record measured results for hybrid + rerank.
+
+## Phase 11: Chunk-size experiments, final evaluation, answer quality
+
+**Goal:** choose settings with `dev` questions only, then run the held-out set once, and measure answers as well as retrieval.
+
+- Compare a few chunk sizes and overlaps; rebuild the index for each, never reusing stale chunks
+- Final report: the table below, chosen settings and why, held-out results, 10 citation spot-checks, known weaknesses, commands to reproduce
+
+| Variant | Recall@5 | MRR | Seconds per query |
+|---|---|---|---|
+| Vector only | | | |
+| BM25 only | | | |
+| Hybrid | | | |
+| Hybrid + rerank | | | |
+
+Fill in only measured numbers.
+
+**Answer quality.** Retrieval scores do not show whether answers are right. Using the final configuration, answer about 20 questions (held-out plus unanswerable) and review each answer by hand:
+
+| Metric | What it checks |
+|---|---|
+| Citation validity | Every citation names a retrieved chunk (checked automatically) |
+| Groundedness | Every claim is supported by the cited chunks |
+| Correctness | The answer actually answers the question |
+| Refusal accuracy | Unanswerable questions are refused; answerable ones are not |
+| Latency | Seconds for the full answer |
+| Cost | Tokens and cost per answer |
+
+Record the reviewed answers and judgements in the repository so they can be checked.
+
+## After Phase 11
+
+- Streamlit interface: loading, empty, error and success states; models and index cached once per process, keyed by configuration
+- README: setup, architecture, results, limitations, rebuilding the index
+- Deployment (see `../docs/04-deployment.md` in the workspace): pinned dependencies, secrets in the host's settings, spending limit
+- Final engineering audit with PASS, FAIL or NOT VERIFIED for each requirement
+
+## Known limitations so far
+
+- Example code from `docs_src/` is not in the corpus, so code-heavy questions are weaker
+- `reference/` pages contain little text
+- `.env` and data paths are resolved from the folder commands are run in; fixed in Phase 4 under "Package reuse"
+- Excluded from the corpus: release notes, two banner snippets, a translation test file
+- The link-outside-`data/` check is untested on this Windows machine (creating symbolic links needs extra permission)
