@@ -1,0 +1,67 @@
+# Secrets
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+*.pem
+*.key
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# Tool caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+.hypothesis/
+.tox/
+.nox/
+.cache/
+
+# Test coverage
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+
+# Generated search index
+index/
+
+# Logs and run output
+logs/
+*.log
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Editor settings (per person)
+/.vscode/
+.idea/
+*.swp
+*~
+
+# Operating system files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Claude Code local settings
+.claude/settings.local.json
+
+# Node / TypeScript tooling
+node_modules/
+*.tsbuildinfo
+
+# Word lock files
+~$*
+
+# Personal notes
+info.txt
+
+CLAUDE.md
