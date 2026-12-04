@@ -1,0 +1,10 @@
+FastAPI documentation (English)
+
+Source:  https://github.com/fastapi/fastapi
+Path:    docs/en/docs (Markdown files only)
+Commit:  8e36534d99c08c75ee1cbaa76c2e902235bfe402
+Date:    2026-12-03T16:55:21Z
+License: MIT (see LICENSE in this folder)
+
+Copied unchanged. Do not edit: evaluation quotes depend on this exact text.
+To update, copy a new commit and re-validate evals/questions.jsonl.

@@ -1,0 +1,13 @@
+# Files under data/ that are not indexed. One pattern per line, matched against
+# paths relative to data/ with forward slashes; '*' also matches '/'.
+# Lines starting with '#' and blank lines are ignored.
+
+# Changelog: about half the corpus, and it would crowd out the real documentation.
+fastapi/release-notes.md
+
+# Snippets included into other pages, not pages of their own.
+fastapi/agent-banner.md
+fastapi/translation-banner.md
+
+# Test file for the docs' translation tooling, not documentation.
+fastapi/_llm-test.md

@@ -1,0 +1,3 @@
+# The corpus must stay byte-for-byte identical to the upstream docs:
+# never convert its line endings.
+data/** -text
