@@ -16,6 +16,9 @@ jobs:
 
       - uses: astral-sh/setup-uv@v6
         with:
+          # Pinned: uv versions format requirements.txt markers differently, which
+          # would fail the check below. Update together with the local uv.
+          version: "0.13.13"
           enable-cache: true
 
       - name: Install Python and dependencies
