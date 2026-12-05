@@ -1,10 +1,14 @@
 """Shared data contracts. Field names are part of the public contract: do not rename them."""
 
+import math
 import re
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 _CHUNK_ID = re.compile(r"^[0-9a-f]{16}$")
+
+SearchMethod = Literal["vector", "bm25", "hybrid", "rerank"]
 
 
 class Chunk(BaseModel):
@@ -38,4 +42,25 @@ class Chunk(BaseModel):
         parts = value.split("/")
         if not value or "\\" in value or value.startswith("/") or ".." in parts or "" in parts:
             raise ValueError("source must be a relative path with '/' separators")
+        return value
+
+
+class SearchResult(BaseModel):
+    """One retrieved chunk with the score and method that ranked it.
+
+    Scores are comparable only within one method: a vector score is a cosine
+    similarity, not evidence that the chunk answers the question.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    chunk: Chunk
+    score: float
+    method: SearchMethod
+
+    @field_validator("score")
+    @classmethod
+    def _check_score(cls, value: float) -> float:
+        if not math.isfinite(value):
+            raise ValueError("score must be a finite number")
         return value

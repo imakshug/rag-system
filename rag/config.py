@@ -99,10 +99,13 @@ class Settings(BaseSettings):
 def load_settings(env_file: Path | None = Path(".env")) -> Settings:
     """Load settings, converting every configuration failure into a ConfigError.
 
-    Pass `env_file=None` to read only from environment variables.
+    Pass `env_file=None` to read only from environment variables. Relative DATA_DIR
+    and INDEX_DIR are made absolute here, against the folder of the `.env` file that
+    was read, or the current folder when none was. A later change of working folder
+    therefore cannot point an already-loaded configuration at different files.
     """
     try:
-        return Settings(_env_file=env_file)
+        settings = Settings(_env_file=env_file)
     except ValidationError as err:
         problems = "; ".join(
             f"{'.'.join(str(part) for part in e['loc']) or 'settings'}: {e['msg']}"
@@ -116,6 +119,13 @@ def load_settings(env_file: Path | None = Path(".env")) -> Settings:
         ) from err
     except (OSError, SettingsError) as err:
         raise ConfigError(f"Could not load settings from {env_file}: {type(err).__name__}") from err
+    base = env_file.resolve().parent if env_file is not None and env_file.is_file() else Path.cwd()
+    return settings.model_copy(
+        update={
+            "data_dir": base / settings.data_dir,
+            "index_dir": base / settings.index_dir,
+        }
+    )
 
 
 @lru_cache(maxsize=1)

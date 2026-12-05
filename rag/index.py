@@ -370,6 +370,36 @@ class ChunkIndex:
                 reusable[chunk_id] = [float(x) for x in vector]
         return reusable
 
+    def nearest(self, vector: Sequence[float], k: int) -> list[tuple[Chunk, float]]:
+        """The `k` chunks closest to `vector`, as (chunk, cosine similarity), best first.
+
+        Equal scores are ordered by chunk ID so results never depend on storage order.
+        """
+        if k <= 0:
+            raise ValueError("k must be positive")
+        if len(vector) != self.manifest.embedding_dimension:
+            raise IndexStoreError(
+                f"Query vector has dimension {len(vector)}, the index expects "
+                f"{self.manifest.embedding_dimension}. {REBUILD_HINT}"
+            )
+        query: list[Sequence[float] | Sequence[int]] = [list(vector)]
+        found = self._collection.query(
+            query_embeddings=query,
+            n_results=min(k, self.manifest.chunk_count),
+            include=["documents", "metadatas", "distances"],
+        )
+        documents, metadatas, distances = found["documents"], found["metadatas"], found["distances"]
+        if documents is None or metadatas is None or distances is None:
+            raise IndexStoreError(f"The index returned an incomplete result. {REBUILD_HINT}")
+        hits = [
+            # Chroma's cosine distance is 1 - cosine similarity.
+            (_chunk_from_record(chunk_id, document, metadata), 1.0 - float(distance))
+            for chunk_id, document, metadata, distance in zip(
+                found["ids"][0], documents[0], metadatas[0], distances[0], strict=True
+            )
+        ]
+        return sorted(hits, key=lambda hit: (-hit[1], hit[0].id))
+
     def close(self) -> None:
         _close_client(self._client)
 

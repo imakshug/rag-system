@@ -22,7 +22,7 @@ Embedding and reranking run locally. Only answer generation calls a hosted model
 
 ## Status
 
-Phase 3 of 11: the FastAPI docs are loaded, split into chunks (155 files, about 1,650 chunks), embedded locally and stored in Chroma. Retrieval, answering, evaluation and the web interface are not built yet. See the [implementation plan](docs/PLAN.md) for all phases.
+Phase 4 of 11: the FastAPI docs are loaded, split into chunks (155 files, about 1,650 chunks), embedded locally, stored in Chroma and searchable by vector similarity. Keyword and hybrid search, answering, evaluation and the web interface are not built yet. See the [implementation plan](docs/PLAN.md) for all phases.
 
 ## Results
 
@@ -84,6 +84,24 @@ uv run python -m rag.ingest --clear-stale-lock  # after a crashed ingestion; ref
 ```
 
 A corrupted or incompatible index is fixed by building again; delete the `index/` folder to start from nothing.
+
+Search from the command line:
+
+```bash
+uv run python -m rag.retrieve "How do I declare a path parameter?" -k 5
+```
+
+From another Python project, pass the paths explicitly; relative paths in a `.env` file are resolved against that file's folder:
+
+```python
+from pathlib import Path
+from rag.config import load_settings
+from rag.retrieve import Retriever
+
+settings = load_settings(env_file=Path("/path/to/rag-system/.env"))
+with Retriever.from_settings(settings) as retriever:
+    results = retriever.search("How do I declare a path parameter?", k=5)
+```
 
 ## Checks
 

@@ -20,8 +20,8 @@ def test_defaults_load_without_env() -> None:
     assert settings.openrouter_api_key is None
     assert settings.openrouter_model is None
     assert settings.request_timeout_seconds == 60.0
-    assert settings.data_dir == Path("data")
-    assert settings.index_dir == Path("index")
+    assert settings.data_dir == Path.cwd() / "data"
+    assert settings.index_dir == Path.cwd() / "index"
     assert settings.embedding_model == "BAAI/bge-small-en-v1.5"
     assert settings.reranker_model == "cross-encoder/ms-marco-MiniLM-L-6-v2"
     assert settings.chunk_size == 800
@@ -48,7 +48,7 @@ def test_environment_variables_override_defaults(monkeypatch: pytest.MonkeyPatch
 
     assert settings.chunk_size == 500
     assert settings.chunk_overlap == 50
-    assert settings.data_dir == Path("docs_corpus")
+    assert settings.data_dir == Path.cwd() / "docs_corpus"
     creds = settings.require_llm()
     assert creds.api_key.get_secret_value() == "test-key"
     assert creds.model == "example/model"
@@ -79,6 +79,33 @@ def test_env_file_is_read(tmp_path: Path) -> None:
 
     assert creds.api_key.get_secret_value() == "file-key"
     assert creds.model == "file/model"
+
+
+def test_relative_paths_resolve_against_the_env_file_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    absolute_index = tmp_path / "elsewhere" / "index"
+    (project / ".env").write_text(f"DATA_DIR=docs\nINDEX_DIR={absolute_index}\n", "utf-8")
+    other = tmp_path / "other"
+    other.mkdir()
+    monkeypatch.chdir(other)
+
+    settings = load_settings(env_file=project / ".env")
+
+    assert settings.data_dir == project.resolve() / "docs"
+    assert settings.index_dir == absolute_index
+
+
+def test_resolved_paths_do_not_follow_a_later_change_of_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = load_settings(env_file=None)
+    monkeypatch.chdir(tmp_path.parent)
+
+    assert settings.data_dir == tmp_path / "data"
+    assert settings.data_dir.is_absolute()
 
 
 def test_env_file_with_utf8_bom_is_read(tmp_path: Path) -> None:

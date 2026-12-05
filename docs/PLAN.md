@@ -10,8 +10,8 @@ Build one phase at a time. After each phase: review the code, fix Critical and H
 |---|---|---|---|
 | 1 | Environment, Git, configuration | 1 | Done (`5b22cfd`) |
 | 2 | Markdown loader and heading-aware chunking | 3 | Done |
-| 3 | Embeddings and Chroma storage | 2 | Done, awaiting commit |
-| 4 | Vector search | 1 | Not started |
+| 3 | Embeddings and Chroma storage | 2 | Done (`8742639`) |
+| 4 | Vector search | 1 | Done |
 | 5 | LLM client, retries, logging | 2 | Not started |
 | 6 | Grounded answers, citations, refusal | 2 | Not started |
 | 7 | Evaluation dataset | 3 | Not started |
@@ -148,7 +148,7 @@ Tests: vector shape; metadata kept; index reopens; repeated run reuses vectors a
 
 ## Phase 4: Vector search
 
-**Goal:** `search(question, k, mode="hybrid", rerank=True) -> list[SearchResult]`, with vector mode working first.
+**Goal:** `search(question, k, mode, rerank) -> list[SearchResult]`, with vector mode working first. Defaults are `mode="vector"`, `rerank=False` until measurements justify hybrid and reranking (Phases 9 and 10); defaults that raise would break every plain call.
 
 - Validate the question (not empty, length limit) and `k` (1 to a fixed maximum)
 - `SearchResult` keeps the chunk, score and method; no duplicate chunks
@@ -161,6 +161,24 @@ Tests: vector shape; metadata kept; index reopens; repeated run reuses vectors a
 - Data and index locations come only from explicit settings or function arguments, never from the caller's working directory by accident
 - The package never writes inside its own installed folder
 - The FastAPI corpus is this project's demo data, not part of the reusable package
+
+Implemented: `Retriever` in `rag/retrieve.py` (model and index loaded once, index checked against the current corpus and settings, `python -m rag.ingest` hint when missing); `load_settings` makes relative `DATA_DIR` and `INDEX_DIR` absolute against the `.env` folder (or the current folder without one); `python -m rag.retrieve "question"` prints the top results.
+
+Hand-checked questions on the real index (k=5, all worded differently from the docs):
+
+| Question | Expected page | Rank | Top score |
+|---|---|---|---|
+| How do I declare a path parameter with a type? | `tutorial/path-params.md` | 1 | 0.886 |
+| How can my endpoint accept an uploaded file? | `tutorial/request-files.md` | 1 | 0.753 |
+| How do I run code once when the app starts and when it shuts down? | `advanced/events.md` | 1 | 0.736 |
+| How do I let a browser frontend on another domain call my API? | `tutorial/cors.md` | 1 | 0.765 |
+| How do I return 201 instead of 200 when an item is created? | `tutorial/response-status-code.md` | 1 | 0.679 |
+
+Observations:
+- Scores are compressed: relevant results scored 0.68 to 0.89 and near misses only slightly lower (for example 0.674 for `additional-status-codes.md`). A cosine score is not a relevance threshold; Phase 6 must not refuse on score alone.
+- For the 201 question the top chunk explains status codes but not the `status_code=201` example, which lives in `docs_src/` and is not in the corpus.
+- Several results often come from the same page; Phase 8 metrics count a page once only if the chunk holds the evidence quote.
+- Opening the retriever takes about 28 s (PyTorch import, model load, corpus check); a search takes about 0.06 s (median of 5; maximum 0.31 s for the first).
 
 Tests: five hand-checked questions documented with observations; empty index; invalid `k`; metadata present; ordering by score with stable ties; repeated queries return the same results; a reuse test that installs the package into a temporary project, runs from another folder with explicit paths, and searches successfully.
 
@@ -281,7 +299,7 @@ Record the reviewed answers and judgements in the repository so they can be chec
 
 - Example code from `docs_src/` is not in the corpus, so code-heavy questions are weaker
 - `reference/` pages contain little text
-- `.env` and data paths are resolved from the folder commands are run in; fixed in Phase 4 under "Package reuse"
+- `.env` is read from the folder commands are run in (`get_settings`); library users pass settings or an explicit `.env` path instead
 - Excluded from the corpus: release notes, two banner snippets, a translation test file
 - The link-outside-`data/` check is untested on this Windows machine (creating symbolic links needs extra permission)
 - PyTorch on Windows needs a current Visual C++ Redistributable (`VCRUNTIME140_THREADS.dll`)
