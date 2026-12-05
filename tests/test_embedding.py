@@ -1,6 +1,8 @@
 """Phase 3 tests: embedding input format, vector validation and the real local model."""
 
 import math
+import sys
+import types
 
 import pytest
 
@@ -48,9 +50,18 @@ def test_invalid_vectors_are_rejected(vectors: list[list[float]], message: str) 
         validate_vectors(vectors, count=2, dimension=2)
 
 
-def test_unknown_model_gives_a_clear_error() -> None:
-    with pytest.raises(EmbeddingError, match="Could not load embedding model"):
-        SentenceTransformerEmbedder("this-org/does-not-exist-xyz", "main", batch_size=4)
+def test_model_load_failure_gives_a_clear_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A stub library: importing the real one takes about 30 s on Windows, and the
+    # real loader is covered by the `model` test below.
+    def fail(*args: object, **kwargs: object) -> None:
+        raise OSError("repository not found")
+
+    stub = types.ModuleType("sentence_transformers")
+    stub.SentenceTransformer = fail  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "sentence_transformers", stub)
+
+    with pytest.raises(EmbeddingError, match=r"'some/model' at revision 'main'.*not found"):
+        SentenceTransformerEmbedder("some/model", "main", batch_size=4)
 
 
 def test_non_positive_batch_size_is_rejected() -> None:
