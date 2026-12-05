@@ -191,12 +191,13 @@ def test_main_uses_settings_and_reports_errors(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write(tmp_path / "data" / "a.md", "# A\n\ntext\n")
-    assert main() == 0
+    assert main(["--dry-run"]) == 0
     assert "Chunks:          1" in capsys.readouterr().out
+    assert not (tmp_path / "index").exists()
 
     (tmp_path / ".env").write_text("DATA_DIR=missing\n", encoding="utf-8")
     get_settings.cache_clear()
-    assert main() == 1
+    assert main(["--dry-run"]) == 1
     assert "does not exist" in capsys.readouterr().err
 
 

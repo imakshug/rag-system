@@ -9,8 +9,8 @@ Build one phase at a time. After each phase: review the code, fix Critical and H
 | # | Phase | Hours | Status |
 |---|---|---|---|
 | 1 | Environment, Git, configuration | 1 | Done (`5b22cfd`) |
-| 2 | Markdown loader and heading-aware chunking | 3 | Done, awaiting review and commit |
-| 3 | Embeddings and Chroma storage | 2 | Not started |
+| 2 | Markdown loader and heading-aware chunking | 3 | Done |
+| 3 | Embeddings and Chroma storage | 2 | Done, awaiting commit |
 | 4 | Vector search | 1 | Not started |
 | 5 | LLM client, retries, logging | 2 | Not started |
 | 6 | Grounded answers, citations, refusal | 2 | Not started |
@@ -55,7 +55,9 @@ Answering:  question -> vector search + BM25 -> RRF -> rerank -> top 5 -> LLM ->
 | `rag/config.py` | Settings from environment and `.env` | 1 |
 | `rag/models.py` | Shared data contracts: `Chunk`, `SearchResult`, `Answer`, `EvaluationQuestion` | 2 onward |
 | `rag/chunking.py` | Pure Markdown parsing and splitting, no file access | 2 |
-| `rag/ingest.py` | File loading, then embedding and index storage | 2, 3 |
+| `rag/ingest.py` | File loading and the ingestion command; orchestrates chunking, embedding and indexing | 2, 3 |
+| `rag/embedding.py` | Embedder interface, local sentence-transformers model, embedded-text format | 3 |
+| `rag/index.py` | Chroma storage, manifest, build-then-switch, rollback, writer lock | 3 |
 | `rag/retrieve.py` | Vector, BM25, hybrid search and reranking | 4, 9, 10 |
 | `rag/llm.py` | The only module that calls OpenRouter | 5 |
 | `rag/answer.py` | Prompt, citation validation, refusal | 6 |
@@ -139,6 +141,8 @@ Out of scope: embeddings and storage (Phase 3).
 Searches keep using the old index until the switch. A crash at any step leaves the old index active.
 
 **Single writer.** A lock file created with exclusive-create mode guards the whole build-and-switch, holding the process ID and start time. A second ingestion fails at once with a clear message. A lock whose process no longer exists counts as stale and is reported, with a documented command to clear it.
+
+Result on the real corpus (Windows laptop, 4 CPU threads): 1,659 chunks, 384 dimensions, cosine. Chunks average 162 tokens (maximum 361), so none exceed the model's 512-token limit. A full build embeds about 5 chunks per second and takes about 7 minutes; a rebuild with nothing changed reuses every vector and takes about 25 seconds, most of it importing PyTorch. Using 8 threads instead of 4 was slower.
 
 Tests: vector shape; metadata kept; index reopens; repeated run reuses vectors and creates no duplicates; modified file updates the index without stale chunks; empty corpus; every manifest mismatch detected; failure during build leaves the old index active; failure after build but before switch leaves the old index active; second ingestion refused while one runs; stale lock reported; search reads the old index during a rebuild. Unit tests use a fake embedder; one integration test uses the real model.
 
@@ -280,3 +284,5 @@ Record the reviewed answers and judgements in the repository so they can be chec
 - `.env` and data paths are resolved from the folder commands are run in; fixed in Phase 4 under "Package reuse"
 - Excluded from the corpus: release notes, two banner snippets, a translation test file
 - The link-outside-`data/` check is untested on this Windows machine (creating symbolic links needs extra permission)
+- PyTorch on Windows needs a current Visual C++ Redistributable (`VCRUNTIME140_THREADS.dll`)
+- Checking an index against the corpus reads every included file (about 1.5 MB); fine at this size

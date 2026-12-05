@@ -22,7 +22,7 @@ Embedding and reranking run locally. Only answer generation calls a hosted model
 
 ## Status
 
-Phase 2 of 11: the FastAPI docs are loaded and split into chunks (155 files, about 1,650 chunks). Embeddings, retrieval, answering, evaluation and the web interface are not built yet. See the [implementation plan](docs/PLAN.md) for all phases.
+Phase 3 of 11: the FastAPI docs are loaded, split into chunks (155 files, about 1,650 chunks), embedded locally and stored in Chroma. Retrieval, answering, evaluation and the web interface are not built yet. See the [implementation plan](docs/PLAN.md) for all phases.
 
 ## Results
 
@@ -40,6 +40,9 @@ Filled in only with measured numbers, once evaluation runs (Phase 8 onward). 50 
 - **Chunks are exact slices of the source text.** Each evaluation question stores a short exact quote from its source document. A retrieved chunk counts as correct if it comes from that source and contains the quote, so the test set stays valid when chunk size changes. That only works if chunking never rewrites text, which is why the chunker is a small offset-based scanner instead of a Markdown library that parses and re-renders.
 - **Split by heading first, then by size.** Each chunk keeps its heading path (for example `Request Files > Import File`) for citations, and breaks prefer blank lines outside code blocks.
 - **Stable chunk IDs.** IDs are derived from the source path and the chunk text, so re-running ingestion does not create duplicates and editing one section does not change the IDs of unrelated chunks.
+- **The index is never edited in place.** Ingestion builds a complete new index, validates it, writes a manifest last, then switches an `ACTIVE` pointer with one atomic file replace. A crash at any step leaves the previous index in use, and the previous index is kept for rollback.
+- **Every index records what it was built from.** The manifest holds a corpus fingerprint, the embedding model and pinned revision, the chunking settings and versions; an index that no longer matches is refused with a "rebuild" message instead of returning wrong results.
+- **Unchanged chunks are not embedded again.** A stored vector is reused only when the chunk ID and a hash of the exact embedded text (heading path plus chunk text) both match.
 - **Plain Python, no RAG framework.** Every retrieval step is visible and testable on its own.
 - **One module talks to the model provider** (`rag/llm.py`), so the provider can change without touching retrieval or answering.
 - **The corpus is kept byte-for-byte.** `data/fastapi/` is a copy of the upstream docs at a pinned commit; `.gitattributes` stops Git from changing its line endings.
@@ -64,11 +67,23 @@ uv sync
 cp .env.example .env          # then edit .env; needed only from Phase 5
 ```
 
-To see what would be indexed:
+On Windows, PyTorch needs a current [Microsoft Visual C++ Redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist) (x64). An older one fails with `Error loading ... shm.dll`.
+
+Build the index (the first run downloads the embedding model, about 130 MB):
 
 ```bash
-uv run python -m rag.ingest
+uv run python -m rag.ingest                     # build; reuses vectors of unchanged chunks
+uv run python -m rag.ingest --dry-run           # only report files and chunks
 ```
+
+Recovery:
+
+```bash
+uv run python -m rag.ingest --rollback          # switch back to the previous index
+uv run python -m rag.ingest --clear-stale-lock  # after a crashed ingestion; refuses if one is running
+```
+
+A corrupted or incompatible index is fixed by building again; delete the `index/` folder to start from nothing.
 
 ## Checks
 
@@ -93,6 +108,8 @@ Settings come from environment variables or `.env` (saved as UTF-8), with enviro
 | `DATA_DIR` | `data` | Source documents |
 | `INDEX_DIR` | `index` | Generated search index (not committed) |
 | `EMBEDDING_MODEL` | `BAAI/bge-small-en-v1.5` | Local embedding model |
+| `EMBEDDING_MODEL_REVISION` | `5c38ec7c…` | Pinned Hugging Face commit of the embedding model |
+| `EMBEDDING_BATCH_SIZE` | `32` | Chunks embedded per batch (bounds memory) |
 | `RERANKER_MODEL` | `cross-encoder/ms-marco-MiniLM-L-6-v2` | Local reranker |
 | `CHUNK_SIZE` | `800` | Maximum chunk length in characters |
 | `CHUNK_OVERLAP` | `100` | Characters shared between neighbouring chunks |
@@ -102,10 +119,11 @@ Settings come from environment variables or `.env` (saved as UTF-8), with enviro
 
 ## Deployment dependencies
 
-`uv.lock` pins every dependency. `requirements.txt` is exported from it for hosts that need pip, and CI fails if the committed copy is out of date:
+`uv.lock` pins every dependency. `requirements.txt` is exported from it for hosts that need pip, and CI fails if the committed copy is out of date. PyTorch comes from its CPU-only package index (the default Linux build adds several GB of GPU libraries), which pip must be told about:
 
 ```bash
 uv export --frozen --no-dev --no-hashes --no-emit-project -o requirements.txt
+pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.txt
 ```
 
 ## Corpus and license

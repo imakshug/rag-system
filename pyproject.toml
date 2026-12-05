@@ -5,8 +5,11 @@ description = "Documentation Intelligence RAG over the FastAPI documentation"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "chromadb>=1.5.9",
     "pydantic>=2.7",
     "pydantic-settings>=2.3",
+    "sentence-transformers>=6.3.0",
+    "torch>=2.15.0",
 ]
 
 [dependency-groups]
@@ -15,6 +18,15 @@ dev = [
     "pytest>=8.0",
     "ruff>=0.5",
 ]
+
+# CPU-only torch: the default Linux wheels pull in several GB of CUDA libraries.
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
 
 [build-system]
 requires = ["setuptools>=69"]
@@ -26,6 +38,9 @@ packages = ["rag"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers"
+markers = [
+    "model: loads the real embedding model (downloaded on first use, about 130 MB)",
+]
 
 [tool.ruff]
 line-length = 100

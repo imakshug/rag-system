@@ -61,8 +61,13 @@ class Settings(BaseSettings):
     max_files: int = Field(default=DEFAULT_MAX_FILES, gt=0, le=100_000)
     max_file_bytes: int = Field(default=DEFAULT_MAX_FILE_BYTES, gt=0, le=50_000_000)
 
-    # Local models.
+    # Local models. The revision pins the exact model files, so an upstream update
+    # cannot silently change the vectors of an existing index.
     embedding_model: str = Field(default="BAAI/bge-small-en-v1.5", min_length=1)
+    embedding_model_revision: str = Field(
+        default="5c38ec7c405ec4b44b94cc5a9bb96e735b38267a", min_length=1
+    )
+    embedding_batch_size: int = Field(default=32, gt=0, le=256)
     reranker_model: str = Field(default="cross-encoder/ms-marco-MiniLM-L-6-v2", min_length=1)
 
     # Chunking, measured in characters.

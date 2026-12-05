@@ -23,6 +23,10 @@ _FRONT_MATTER = re.compile(r"\A---\n.*?\n---[ \t]*(?:\n|\Z)", re.DOTALL)
 
 HEADING_SEPARATOR = " > "
 
+CHUNKING_VERSION = 1
+"""Change this whenever chunk boundaries, text or headings would come out differently,
+so indexes built by the old code are detected and rebuilt."""
+
 
 @dataclass(frozen=True)
 class PreparedDocument:

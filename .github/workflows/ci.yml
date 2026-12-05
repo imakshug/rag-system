@@ -32,6 +32,12 @@ jobs:
       - name: Type check
         run: uv run mypy
 
+      - name: Cache the embedding model
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: hf-${{ hashFiles('rag/config.py') }}
+
       - name: Tests
         run: uv run pytest
 

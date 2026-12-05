@@ -1,24 +1,39 @@
-"""Load Markdown files from the data folder and turn them into chunks.
+"""Load Markdown files from the data folder, chunk them and build the vector index.
 
-Embedding and index storage arrive in Phase 3.
+From the project folder:
 
-Run `python -m rag.ingest` from the project folder to see what would be indexed.
+    python -m rag.ingest                     build the index (reuses unchanged vectors)
+    python -m rag.ingest --dry-run           only report files and chunks
+    python -m rag.ingest --rollback          switch back to the previous index
+    python -m rag.ingest --clear-stale-lock  remove the lock left by a crashed run
 """
 
+import argparse
 import fnmatch
+import hashlib
 import logging
 import sys
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from rag.chunking import chunk_document, prepare_document, validate_chunking
+from rag.chunking import CHUNKING_VERSION, chunk_document, prepare_document, validate_chunking
 from rag.config import (
     DEFAULT_MAX_FILE_BYTES,
     DEFAULT_MAX_FILES,
     ConfigError,
     Settings,
     get_settings,
+)
+from rag.embedding import EMBEDDING_FORMAT_VERSION, Embedder, EmbeddingError, load_embedder
+from rag.index import (
+    BuildResult,
+    IndexSpec,
+    IndexStoreError,
+    build_index,
+    clear_stale_lock,
+    rollback,
 )
 from rag.models import Chunk
 
@@ -48,6 +63,19 @@ class IngestReport:
     excluded: tuple[str, ...]
     skipped: tuple[SkippedFile, ...]
     front_matter_removed: tuple[str, ...]
+    exclude_patterns: tuple[str, ...]
+    corpus_fingerprint: str
+
+
+@dataclass(frozen=True)
+class _Corpus:
+    """Files that were read successfully, plus what was left out."""
+
+    documents: list[tuple[str, str]]  # (source, text)
+    excluded: list[str]
+    skipped: list[SkippedFile]
+    patterns: tuple[str, ...]
+    fingerprint: str
 
 
 def read_exclude_file(root: Path) -> tuple[str, ...]:
@@ -92,7 +120,7 @@ def _find_markdown_files(
     return selected, excluded, skipped
 
 
-def _read_text(path: Path, max_bytes: int) -> str:
+def _read_file(path: Path, max_bytes: int) -> tuple[bytes, str]:
     """Read a UTF-8 file, raising ValueError with a short reason when it cannot be used."""
     try:
         size = path.stat().st_size
@@ -102,9 +130,41 @@ def _read_text(path: Path, max_bytes: int) -> str:
     except OSError as err:
         raise ValueError(f"could not be read ({type(err).__name__})") from err
     try:
-        return data.decode("utf-8")
+        return data, data.decode("utf-8")
     except UnicodeDecodeError as err:
         raise ValueError("not valid UTF-8") from err
+
+
+def _load_corpus(
+    data_dir: Path, exclude_patterns: Sequence[str], max_files: int, max_file_bytes: int
+) -> _Corpus:
+    """Read every usable Markdown file and fingerprint the set (paths and exact bytes)."""
+    if not data_dir.is_dir():
+        raise IngestError(f"Data folder '{data_dir}' does not exist. Set DATA_DIR or create it.")
+    root = data_dir.resolve()
+    patterns = (*read_exclude_file(root), *exclude_patterns)
+    files, excluded, skipped = _find_markdown_files(root, patterns, max_files)
+    digest = hashlib.sha256()
+    documents: list[tuple[str, str]] = []
+    for source, path in files:
+        try:
+            data, text = _read_file(path, max_file_bytes)
+        except ValueError as err:
+            skipped.append(SkippedFile(source, str(err)))
+            logger.warning("Skipped %s: %s", source, err)
+            continue
+        name = source.encode()
+        for part in (name, data):
+            digest.update(len(part).to_bytes(8, "big"))
+            digest.update(part)
+        documents.append((source, text))
+    return _Corpus(
+        documents=documents,
+        excluded=excluded,
+        skipped=sorted(skipped, key=lambda s: s.source),
+        patterns=patterns,
+        fingerprint=digest.hexdigest(),
+    )
 
 
 def build_chunks(
@@ -123,23 +183,13 @@ def build_chunks(
     the run. Raises IngestError when the folder is missing or holds too many files.
     """
     validate_chunking(chunk_size, chunk_overlap)
-    if not data_dir.is_dir():
-        raise IngestError(f"Data folder '{data_dir}' does not exist. Set DATA_DIR or create it.")
-    root = data_dir.resolve()
-    patterns = (*read_exclude_file(root), *exclude_patterns)
-    files, excluded, skipped = _find_markdown_files(root, patterns, max_files)
+    corpus = _load_corpus(data_dir, exclude_patterns, max_files, max_file_bytes)
 
     chunks: list[Chunk] = []
     loaded: list[str] = []
     empty: list[str] = []
     front_matter: list[str] = []
-    for source, path in files:
-        try:
-            raw = _read_text(path, max_file_bytes)
-        except ValueError as err:
-            skipped.append(SkippedFile(source, str(err)))
-            logger.warning("Skipped %s: %s", source, err)
-            continue
+    for source, raw in corpus.documents:
         document = prepare_document(raw)
         if document.front_matter:
             front_matter.append(source)
@@ -157,9 +207,11 @@ def build_chunks(
         chunks=tuple(chunks),
         loaded=tuple(loaded),
         empty=tuple(empty),
-        excluded=tuple(excluded),
-        skipped=tuple(sorted(skipped, key=lambda s: s.source)),
+        excluded=tuple(corpus.excluded),
+        skipped=tuple(corpus.skipped),
         front_matter_removed=tuple(front_matter),
+        exclude_patterns=corpus.patterns,
+        corpus_fingerprint=corpus.fingerprint,
     )
 
 
@@ -173,6 +225,49 @@ def build_chunks_from_settings(settings: Settings) -> IngestReport:
         max_files=settings.max_files,
         max_file_bytes=settings.max_file_bytes,
     )
+
+
+def _spec(settings: Settings, patterns: tuple[str, ...], fingerprint: str) -> IndexSpec:
+    return IndexSpec(
+        corpus_fingerprint=fingerprint,
+        embedding_model=settings.embedding_model,
+        embedding_revision=settings.embedding_model_revision,
+        embedding_format_version=EMBEDDING_FORMAT_VERSION,
+        chunking_version=CHUNKING_VERSION,
+        chunk_size=settings.chunk_size,
+        chunk_overlap=settings.chunk_overlap,
+        exclude_patterns=patterns,
+    )
+
+
+def current_spec(settings: Settings) -> IndexSpec:
+    """What a freshly built index would record, without chunking or embedding anything.
+
+    Compare it with an index's manifest (`open_index(index_dir, current_spec(settings))`)
+    to detect an index built from other documents or settings.
+    """
+    corpus = _load_corpus(
+        settings.data_dir, settings.exclude_patterns, settings.max_files, settings.max_file_bytes
+    )
+    return _spec(settings, corpus.patterns, corpus.fingerprint)
+
+
+def build_index_from_settings(
+    settings: Settings, embedder: Embedder | None = None
+) -> tuple[IngestReport, BuildResult]:
+    """Chunk the corpus and build a new active index. Loads the configured model if needed."""
+    report = build_chunks_from_settings(settings)
+    if embedder is None:
+        embedder = load_embedder(
+            settings.embedding_model,
+            settings.embedding_model_revision,
+            settings.embedding_batch_size,
+        )
+    spec = _spec(settings, report.exclude_patterns, report.corpus_fingerprint)
+    result = build_index(
+        settings.index_dir, report.chunks, spec, embedder, settings.embedding_batch_size
+    )
+    return report, result
 
 
 def summarize(report: IngestReport) -> str:
@@ -197,14 +292,48 @@ def summarize(report: IngestReport) -> str:
     return "\n".join(lines)
 
 
-def main() -> int:
+def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="python -m rag.ingest", description="Build the search index from DATA_DIR."
+    )
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument(
+        "--dry-run", action="store_true", help="report files and chunks without building"
+    )
+    action.add_argument(
+        "--rollback", action="store_true", help="make the previous index active again"
+    )
+    action.add_argument(
+        "--clear-stale-lock",
+        action="store_true",
+        help="remove the lock left behind by an ingestion that crashed",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
+    args = _parse_args(argv)
     try:
-        report = build_chunks_from_settings(get_settings())
-    except (ConfigError, IngestError) as err:
+        settings = get_settings()
+        if args.clear_stale_lock:
+            print(clear_stale_lock(settings.index_dir))
+        elif args.rollback:
+            print(f"Active index is now {rollback(settings.index_dir)}.")
+        elif args.dry_run:
+            print(summarize(build_chunks_from_settings(settings)))
+        else:
+            started = time.perf_counter()
+            report, result = build_index_from_settings(settings)
+            print(summarize(report))
+            print(
+                f"Index:           {result.name} is now active "
+                f"({result.embedded} chunks embedded, {result.reused} reused, "
+                f"{time.perf_counter() - started:.1f} s)"
+            )
+    except (ConfigError, IngestError, IndexStoreError, EmbeddingError) as err:
         print(f"Error: {err}", file=sys.stderr)
         return 1
-    print(summarize(report))
     return 0
 
 
