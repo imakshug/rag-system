@@ -12,14 +12,14 @@ Build one phase at a time. After each phase: review the code, fix Critical and H
 | 2 | Markdown loader and heading-aware chunking | 3 | Done |
 | 3 | Embeddings and Chroma storage | 2 | Done (`8742639`) |
 | 4 | Vector search | 1 | Done |
-| 5 | LLM client, retries, logging | 2 | Not started |
-| 6 | Grounded answers, citations, refusal | 2 | Not started |
+| 5 | LLM client, retries, logging | 2 | Done |
+| 6 | Grounded answers, citations, refusal | 2 | Done |
 | 7 | Evaluation dataset | 3 | Not started |
 | 8 | Evaluation script: Recall@5, MRR | 2 | Not started |
 | 9 | BM25 and Reciprocal Rank Fusion | 2 | Not started |
 | 10 | Reranking | 1 | Not started |
 | 11 | Chunk-size experiments, final held-out evaluation, answer quality | 2 | Not started |
-| — | Hosting check (after Phase 4), minimal deployment (after Phase 6) | — | Not started |
+| — | Hosting check (after Phase 4), minimal deployment (after Phase 6) | — | Hosting check: code done, deployment pending |
 | — | Streamlit interface, README, final deployment | — | After Phase 11 |
 
 ## Rules for every phase
@@ -184,6 +184,17 @@ Tests: five hand-checked questions documented with observations; empty index; in
 
 **Hosting check after Phase 4.** Deploy a minimal search-only build to the chosen free host to measure memory and start-up time with the embedding model, before more is built on top.
 
+Host: Streamlit Community Cloud, public app (Hugging Face Spaces needs PRO for CPU Spaces; Render and Koyeb free tiers have 512 MB; Cloud Run needs billing). The host does not build the index: the manual "Build index" workflow builds it on GitHub and publishes it as a release tagged with a fingerprint of the documents and settings (`rag/index_release.py`); the app downloads the release matching its own code at start-up and refuses any other.
+
+| Measurement | Local (Windows) | Streamlit Community Cloud |
+|---|---|---|
+| Memory after loading | about 556 MB | not yet measured |
+| Start-up (first visit) | 72.5 s cold | not yet measured |
+| First search | 2.90 s | not yet measured |
+| Index archive | 5.8 MB (1659 chunks) | — |
+
+Tests: export/install round trip; archives for other documents, with several roots, path traversal or damage are refused; download of the matching release, missing release (instructions shown), disabled download, scheme refusal, size limit; the Streamlit page shows ranked results, an empty-question warning and a load error instead of a crash.
+
 ## Phase 5: LLM client, retries, logging
 
 **Goal:** a reliable OpenRouter client in `rag/llm.py`.
@@ -208,6 +219,16 @@ Tests: success, timeout, retryable failure, permanent failure, retry exhaustion,
 - Instructions inside documents are ignored
 
 Tests: supported question cited; citation IDs valid; unsupported question refused; empty retrieval; missing citations; invented citation detected; provider failure gives a clear error; a document with planted instructions cannot change the behaviour. Spot-check citations on real answers.
+
+Spot-check with `openai/gpt-6-luna` (k=5, real calls, run once):
+
+| Question | Found | Citations | Tokens | Cost (USD) | Seconds |
+|---|---|---|---|---|---|
+| How do I let a browser frontend on another domain call my API? | yes | 2, both `tutorial/cors.md`, correct | 1240 | 0.00022 | 4.1 |
+| How can my endpoint accept an uploaded file? | yes | 3: `reference/uploadfile.md`, `tutorial/request-files.md` (x2), correct | 871 | 0.00012 | 1.8 |
+| What is the name of the FastAPI mascot animal? (unanswerable) | no, refused | none | 485 | 0.00005 | 1.3 |
+
+Every citation named a retrieved chunk and each claim matched its cited text on manual reading. Three questions are a smoke test, not an evaluation; Phase 11 measures answer quality.
 
 **Minimal deployment after Phase 6**, if practical: a command or bare page that answers one question on the host, to check memory, secrets and cost before the final interface. Needs a key you are allowed to use on a hosted app, with a spending limit.
 

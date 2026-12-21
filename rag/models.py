@@ -64,3 +64,16 @@ class SearchResult(BaseModel):
         if not math.isfinite(value):
             raise ValueError("score must be a finite number")
         return value
+
+
+class Answer(BaseModel):
+    """A grounded answer. `found` is False for refusals; `citations` are validated chunks."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    text: str
+    citations: list[Chunk]
+    found: bool
+    tokens: int = Field(ge=0)
+    seconds: float = Field(ge=0)
+    cost: float | None = Field(default=None, ge=0, description="US dollars, when reported")
