@@ -18,9 +18,9 @@ Build one phase at a time. After each phase: review the code, fix Critical and H
 | 8 | Evaluation script: Recall@5, MRR | 2 | Done |
 | 9 | BM25 and Reciprocal Rank Fusion | 2 | Done |
 | 10 | Reranking | 1 | Done |
-| 11 | Chunk-size experiments, final held-out evaluation, answer quality | 2 | Not started |
+| 11 | Chunk-size experiments, final held-out evaluation, answer quality | 2 | Done |
 | — | Hosting check (after Phase 4), minimal deployment (after Phase 6) | — | Hosting check: code done, deployment pending |
-| — | Streamlit interface, README, final deployment | — | After Phase 11 |
+| — | Streamlit interface, README, final deployment | — | Interface, README and audit done ([audit](audit.md)); deployment pending |
 
 ## Rules for every phase
 
@@ -346,6 +346,45 @@ Fill in only measured numbers.
 | Cost | Tokens and cost per answer |
 
 Record the reviewed answers and judgements in the repository so they can be checked.
+
+### Phase 11 results
+
+**Chunk-size experiments (dev, 35 questions, k=5).** Each size was built into its own index, never reusing chunks from another size.
+
+| Chunk size / overlap | Chunks | Vector R@5 / MRR | BM25 R@5 / MRR | Hybrid R@5 / MRR | Hybrid + rerank R@5 / MRR |
+|---|---|---|---|---|---|
+| 500 / 75 | 2439 | 0.571 / 0.302 | 0.514 / 0.380 | 0.571 / 0.336 | 0.571 / 0.380 |
+| 800 / 100 | 1659 | 0.629 / 0.380 | 0.543 / 0.451 | 0.629 / 0.427 | 0.714 / 0.409 |
+| 1200 / 150 | 1358 | 0.686 / 0.458 | 0.571 / 0.452 | 0.600 / 0.448 | **0.743 / 0.513** |
+
+Rerank depth (1200 / 150, hybrid + rerank, dev): 20 candidates 0.743 / 0.513 at p50 3.6 s; 10 candidates 0.629 / 0.500 at p50 2.5 s.
+
+**Chosen settings:** chunk size 1200, overlap 150, hybrid search, reranking the top 20 (`CHUNK_SIZE`, `CHUNK_OVERLAP`, `SEARCH_MODE=hybrid`, `SEARCH_RERANK=true`). Reasons: best dev Recall@5 and MRR of every combination tried; 10 candidates lost 4 questions to save about 1 s. Caveat: larger chunks make the relevance rule easier to satisfy (more text per chunk can contain the quote), so part of the gain may be the metric rather than better retrieval; answers also get longer prompts (5 x 1200 characters, about 1,500 tokens).
+
+**Held-out results** (15 questions, run once after the settings were fixed; `evals/results/*-heldout-*-c1200.json`):
+
+| Variant | Recall@5 | MRR | Seconds per query (p50 / p95) |
+|---|---|---|---|
+| Vector only | 0.667 (10/15) | 0.502 | 0.044 / 0.050 |
+| BM25 only | 0.667 (10/15) | 0.380 | 0.003 / 0.308 |
+| Hybrid | 0.667 (10/15) | 0.506 | 0.062 / 0.337 |
+| Hybrid + rerank | **0.800 (12/15)** | **0.586** | 3.515 / 6.027 |
+
+One question is about 7 points on 15; the ranking of variants matches dev. Misses for hybrid + rerank: password storage (answered from `extra-models.md` instead), several worker processes, `TestClient` without a server.
+
+**Answer quality** (15 held-out + 12 unanswerable, real model calls, reviewed in [answer-review.md](answer-review.md)): 14/15 answered and all 14 correct, 12/14 fully grounded (2 add a small unsupported detail), 1 false refusal caused by a retrieval miss; 12/12 unanswerable refused (4 of them only because the citation check rejected uncited answers); every citation valid; p50 9.5 s per answer; $0.0048 for 27 answers.
+
+**Known weaknesses:** retrieval misses become refusals; citations are checked per answer, not per claim; reranking costs 2-4 s per question on a laptop CPU; the dataset and the answer judgements were written by the assistant.
+
+**Reproduce:**
+
+```bash
+CHUNK_SIZE=1200 CHUNK_OVERLAP=150 uv run python -m rag.ingest
+uv run python -m evals.dataset
+uv run python -m evals.run --mode hybrid --rerank            # dev
+uv run python -m evals.run --heldout --mode hybrid --rerank  # held-out (once)
+uv run python -m evals.answers --mode hybrid --rerank        # real model calls
+```
 
 ## After Phase 11
 

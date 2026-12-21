@@ -14,7 +14,7 @@ import re
 import sys
 import time
 from collections.abc import Sequence
-from typing import Protocol
+from typing import Protocol, get_args
 
 from rag.config import ConfigError, get_settings
 from rag.embedding import EmbeddingError
@@ -22,7 +22,7 @@ from rag.index import IndexStoreError
 from rag.ingest import IngestError
 from rag.llm import LLM, LLMError, OpenRouterClient
 from rag.models import Answer, Chunk, SearchResult
-from rag.retrieve import DEFAULT_K, InvalidQueryError, Retriever
+from rag.retrieve import DEFAULT_K, InvalidQueryError, Retriever, SearchMode
 
 INSUFFICIENT = "INSUFFICIENT_EVIDENCE"
 REFUSAL = "The FastAPI documentation I searched does not contain enough evidence to answer this."
@@ -43,7 +43,9 @@ logger = logging.getLogger(__name__)
 
 
 class Searcher(Protocol):
-    def search(self, question: str, k: int = ...) -> list[SearchResult]: ...
+    def search(
+        self, question: str, k: int = ..., mode: SearchMode = ..., rerank: bool = ...
+    ) -> list[SearchResult]: ...
 
 
 def build_prompt(question: str, results: Sequence[SearchResult]) -> str:
@@ -60,10 +62,17 @@ def build_prompt(question: str, results: Sequence[SearchResult]) -> str:
     return "Sources:\n\n" + "\n\n".join(blocks) + f"\n\nQuestion: {question}"
 
 
-def ask(question: str, retriever: Searcher, llm: LLM, k: int = DEFAULT_K) -> Answer:
+def ask(
+    question: str,
+    retriever: Searcher,
+    llm: LLM,
+    k: int = DEFAULT_K,
+    mode: SearchMode = "vector",
+    rerank: bool = False,
+) -> Answer:
     """Retrieve evidence, ask the model, and return a validated answer or a refusal."""
     started = time.perf_counter()
-    results = retriever.search(question, k=k)
+    results = retriever.search(question, k=k, mode=mode, rerank=rerank)
     if not results:
         return Answer(text=REFUSAL, citations=[], found=False, tokens=0, seconds=0.0)
 
@@ -95,12 +104,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m rag.answer")
     parser.add_argument("question")
     parser.add_argument("-k", type=int, default=DEFAULT_K)
+    parser.add_argument("--mode", choices=get_args(SearchMode), help="default: SEARCH_MODE")
+    parser.add_argument(
+        "--rerank", action=argparse.BooleanOptionalAction, help="default: SEARCH_RERANK"
+    )
     args = parser.parse_args(argv)
     try:
         settings = get_settings()
         llm = OpenRouterClient.from_settings(settings)
         with Retriever.from_settings(settings) as retriever:
-            answer = ask(args.question, retriever, llm, k=args.k)
+            mode = args.mode or settings.search_mode
+            rerank = settings.search_rerank if args.rerank is None else args.rerank
+            answer = ask(args.question, retriever, llm, args.k, mode, rerank)
     except (ConfigError, IngestError, IndexStoreError, EmbeddingError, LLMError) as err:
         print(f"Error: {err}", file=sys.stderr)
         return 1

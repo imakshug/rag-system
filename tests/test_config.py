@@ -24,8 +24,10 @@ def test_defaults_load_without_env() -> None:
     assert settings.index_dir == Path.cwd() / "index"
     assert settings.embedding_model == "BAAI/bge-small-en-v1.5"
     assert settings.reranker_model == "cross-encoder/ms-marco-MiniLM-L-6-v2"
-    assert settings.chunk_size == 800
-    assert settings.chunk_overlap == 100
+    assert settings.chunk_size == 1200
+    assert settings.chunk_overlap == 150
+    assert settings.search_mode == "hybrid"
+    assert settings.search_rerank is True
     assert settings.exclude_patterns == ()
     assert settings.max_files == 2000
     assert settings.max_file_bytes == 2_000_000

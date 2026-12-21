@@ -22,18 +22,20 @@ Embedding and reranking run locally. Only answer generation calls a hosted model
 
 ## Status
 
-Phase 10 of 11: the FastAPI docs are loaded, split into chunks (155 files, about 1,650 chunks), embedded locally and stored in Chroma; search works by vector, BM25 keywords, hybrid (Reciprocal Rank Fusion) and optional cross-encoder reranking; grounded answers with validated citations come from OpenRouter (`python -m rag.answer "question"`); a 50-question evaluation set and script measure retrieval. Chunk-size experiments, the held-out run and the full web interface remain. See the [implementation plan](docs/PLAN.md) and the [architecture and flow guide](docs/architecture.html).
+All 11 phases built: the FastAPI docs are loaded, split into chunks (155 files, 1,358 chunks of up to 1,200 characters), embedded locally and stored in Chroma; search works by vector, BM25 keywords, hybrid (Reciprocal Rank Fusion) and optional cross-encoder reranking; grounded answers with validated citations come from OpenRouter (`python -m rag.answer "question"`); a 50-question evaluation set and script measure retrieval. Chunk size and search mode were chosen on dev questions and checked once on held-out questions. `app.py` is the web interface. See the [implementation plan](docs/PLAN.md) and the [architecture and flow guide](docs/architecture.html).
 
 ## Results
 
-Measured numbers only. 50 questions: 35 for tuning (`dev`), 15 held back for one final run. Results below are `dev` only, chunk size 800, k=5 (`python -m evals.run --mode ... [--rerank]`). Seconds are median per query on a laptop CPU.
+Measured numbers only. 50 questions: 35 for tuning (`dev`), 15 held back and run once after the settings were chosen. Final settings: chunk size 1200, overlap 150, k=5. Seconds are median per query on a laptop CPU.
 
-| Retrieval | Recall@5 | MRR | Seconds per query (p50) |
-|---|---|---|---|
-| Vector only | 0.629 (22/35) | 0.380 | 0.07 |
-| BM25 only | 0.543 (19/35) | 0.451 | 0.01 |
-| Hybrid (RRF) | 0.629 (22/35) | 0.427 | 0.07 |
-| Hybrid + rerank | 0.714 (25/35) | 0.409 | 2.16 |
+| Retrieval | Held-out Recall@5 | Held-out MRR | Dev Recall@5 | Dev MRR | Seconds per query (p50) |
+|---|---|---|---|---|---|
+| Vector only | 0.667 (10/15) | 0.502 | 0.686 (24/35) | 0.458 | 0.04 |
+| BM25 only | 0.667 (10/15) | 0.380 | 0.571 (20/35) | 0.452 | 0.003 |
+| Hybrid (RRF) | 0.667 (10/15) | 0.506 | 0.600 (21/35) | 0.448 | 0.06 |
+| Hybrid + rerank (default) | **0.800 (12/15)** | **0.586** | 0.743 (26/35) | 0.513 | 3.5 |
+
+Answers (15 held-out + 12 unanswerable, `openai/gpt-6-luna`): 14/15 answered, all correct, 12 fully grounded; 12/12 unanswerable refused; every citation valid; about 9.5 s and $0.0002 per answer. Details: [answer review](docs/answer-review.md), [chunk-size experiments](docs/PLAN.md#phase-11-results).
 
 ## Design decisions
 
@@ -56,7 +58,7 @@ Windows (PowerShell):
 ```powershell
 uv python install 3.12
 uv sync
-Copy-Item .env.example .env   # then edit .env; needed only from Phase 5
+Copy-Item .env.example .env   # then set OPENROUTER_API_KEY and OPENROUTER_MODEL
 ```
 
 macOS or Linux:
@@ -64,7 +66,7 @@ macOS or Linux:
 ```bash
 uv python install 3.12
 uv sync
-cp .env.example .env          # then edit .env; needed only from Phase 5
+cp .env.example .env          # then set OPENROUTER_API_KEY and OPENROUTER_MODEL
 ```
 
 On Windows, PyTorch needs a current [Microsoft Visual C++ Redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist) (x64). An older one fails with `Error loading ... shm.dll`.
@@ -85,10 +87,20 @@ uv run python -m rag.ingest --clear-stale-lock  # after a crashed ingestion; ref
 
 A corrupted or incompatible index is fixed by building again; delete the `index/` folder to start from nothing.
 
-Search from the command line:
+Ask and search from the command line (answers need the key and model in `.env`; search does not):
 
 ```bash
-uv run python -m rag.retrieve "How do I declare a path parameter?" -k 5
+uv run python -m rag.answer "How do I let another domain call my API?"     # grounded answer with sources
+uv run python -m rag.retrieve "How do I declare a path parameter?" -k 5 --mode hybrid --rerank
+uv run streamlit run app.py                                                # web page
+```
+
+Evaluate (see [docs/PLAN.md](docs/PLAN.md#phase-11-results)):
+
+```bash
+uv run python -m evals.dataset                       # validate the question set
+uv run python -m evals.run --mode hybrid --rerank    # dev questions; --heldout only for the final run
+uv run python -m evals.answers --mode hybrid --rerank  # real model calls (about $0.005)
 ```
 
 From another Python project, pass the paths explicitly; relative paths in a `.env` file are resolved against that file's folder:
@@ -131,8 +143,10 @@ Settings come from environment variables or `.env` (saved as UTF-8), with enviro
 | `RERANKER_MODEL` | `cross-encoder/ms-marco-MiniLM-L-6-v2` | Local reranker |
 | `RERANKER_MODEL_REVISION` | `233902d2…` | Pinned Hugging Face commit of the reranker |
 | `RRF_K` | `60` | Reciprocal Rank Fusion constant for hybrid search (higher flattens rank differences) |
-| `CHUNK_SIZE` | `800` | Maximum chunk length in characters |
-| `CHUNK_OVERLAP` | `100` | Characters shared between neighbouring chunks |
+| `CHUNK_SIZE` | `1200` | Maximum chunk length in characters (chosen in Phase 11) |
+| `CHUNK_OVERLAP` | `150` | Characters shared between neighbouring chunks |
+| `SEARCH_MODE` | `hybrid` | Search used by the app and `rag.answer`: `vector`, `bm25` or `hybrid` |
+| `SEARCH_RERANK` | `true` | Rerank the top 20 with the cross-encoder (adds about 2-4 s per question on a laptop CPU) |
 | `EXCLUDE_PATTERNS` | none | Extra JSON list of paths under `DATA_DIR` to leave out, added to the corpus's own list in `data/exclude.txt`; `*` matches any characters |
 | `MAX_FILES` | `2000` | Ingestion stops with an error above this many files |
 | `MAX_FILE_BYTES` | `2000000` | Larger files are skipped and reported |
@@ -147,9 +161,9 @@ uv export --frozen --no-dev --no-hashes --no-emit-project -o requirements.txt
 pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.txt
 ```
 
-## Hosting (search-only preview)
+## Hosting
 
-`app.py` is a search-only Streamlit page, hosted on Streamlit Community Cloud (entry point `app.py`, Python 3.12). The host does not build the index:
+`app.py` is the Streamlit page, for Streamlit Community Cloud (entry point `app.py`, Python 3.12). Put `OPENROUTER_API_KEY` and `OPENROUTER_MODEL` in the app's **Secrets** settings, never in the repository, and use a key with a spending limit on OpenRouter; each visitor session is also limited to 20 questions. Without the secrets the page still searches. The host does not build the index:
 
 1. After changing the documents, chunking or embedding settings, run the **Build index** workflow on GitHub (Actions tab, or `gh workflow run "Build index"`). It builds the index and publishes it as a release tagged with a fingerprint of the documents and settings, and skips the build if that release already exists.
 2. At start-up the app uses a matching local index, or downloads the release whose tag matches its own code. A mismatched index is never used; if no release matches, the page says to run the workflow.
@@ -160,6 +174,15 @@ uv run python -m rag.index_release export dist/index.tar.gz   # archive the acti
 uv run python -m rag.index_release download                   # install the matching release
 uv run streamlit run app.py                                   # run the page locally
 ```
+
+## Limitations
+
+- Answers are only as good as retrieval: held-out Recall@5 is 0.800, so about 1 question in 5 does not get the right passage and is refused or answered from a weaker one.
+- Citations are validated per answer, not per claim; the model occasionally adds a small unsupported detail (2 of 14 reviewed answers).
+- Reranking adds 2-4 s per question on a laptop CPU; a full answer takes about 10 s.
+- Example code included from `docs_src/` is not in the corpus, so code-heavy questions are weaker.
+- Evaluation uses 50 questions written by the assistant, and the answer review was done by the assistant; small samples (15 held-out) move about 7 points per question.
+- The session question limit does not stop many sessions; the OpenRouter key's spending limit is the real cap.
 
 ## Corpus and license
 

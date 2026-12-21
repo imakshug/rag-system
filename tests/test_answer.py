@@ -34,8 +34,11 @@ class FakeRetriever:
         self.chunks = chunks
         self.calls = 0
 
-    def search(self, question: str, k: int = 5) -> list[SearchResult]:
+    def search(
+        self, question: str, k: int = 5, mode: str = "vector", rerank: bool = False
+    ) -> list[SearchResult]:
         self.calls += 1
+        self.last = (mode, rerank)
         return [
             SearchResult(chunk=c, score=1.0 - i / 10, method="vector")
             for i, c in enumerate(self.chunks[:k])
@@ -65,6 +68,14 @@ def test_supported_question_is_answered_with_valid_citations() -> None:
     assert answer.citations == [CORS]
     assert answer.tokens == 120 and answer.cost == pytest.approx(0.0001)
     assert answer.seconds >= 0
+
+
+def test_search_mode_and_rerank_are_passed_to_the_retriever() -> None:
+    retriever = FakeRetriever(CORS)
+
+    ask("q", retriever, FakeLLM(f"A [{CORS.id}]."), mode="hybrid", rerank=True)
+
+    assert retriever.last == ("hybrid", True)
 
 
 def test_citations_are_deduplicated_in_order_of_first_use() -> None:

@@ -75,7 +75,7 @@
 <h1>Documentation Intelligence RAG</h1>
 <p class="lead">Architecture, code flow and execution flow of a retrieval-augmented question
 answering system over the FastAPI documentation. Written for developers joining the project.
-Items marked <span class="todo">planned</span> are not built yet.</p>
+All phases are built; default search is hybrid + rerank with 1,200-character chunks (chosen in Phase 11).</p>
 
 <!-- ============================================================ -->
 <h2 id="overview">1. Overview</h2>
@@ -86,7 +86,7 @@ If the evidence is missing, it refuses instead of guessing.</p>
 <table>
   <tr><th>Concern</th><th>Choice</th></tr>
   <tr><td>Language</td><td>Python 3.12, plain Python (no LangChain, LlamaIndex or agent frameworks)</td></tr>
-  <tr><td>Corpus</td><td>FastAPI English docs (Markdown) in <code>data/</code>, about 1,659 chunks</td></tr>
+  <tr><td>Corpus</td><td>FastAPI English docs (Markdown) in <code>data/</code>, 1,358 chunks of up to 1,200 characters</td></tr>
   <tr><td>Embeddings</td><td>Local <code>BAAI/bge-small-en-v1.5</code>, 384 dimensions, pinned revision, CPU</td></tr>
   <tr><td>Vector store</td><td>Chroma (persistent, cosine), one build per folder with a manifest</td></tr>
   <tr><td>Keyword search / fusion / reranker</td><td>BM25 and Reciprocal Rank Fusion (<code>bm25.py</code>, <code>retrieve.py</code>); reranker <code>cross-encoder/ms-marco-MiniLM-L-6-v2</code> (<code>rerank.py</code>)</td></tr>
@@ -146,8 +146,9 @@ treated as untrusted data.</div>
   <tr><td><code>rag/retrieve.py</code></td><td>Input validation and search; loads model and index once</td><td><code>Retriever.from_settings</code>, <code>Retriever.search</code></td></tr>
   <tr><td><code>rag/llm.py</code></td><td>The only OpenRouter caller: timeout, retries, token and cost accounting</td><td><code>OpenRouterClient.complete</code>, <code>Completion</code>, <code>LLMError</code></td></tr>
   <tr><td><code>rag/answer.py</code></td><td>Prompt building, citation validation, refusal</td><td><code>ask</code>, <code>build_prompt</code>, <code>main</code></td></tr>
-  <tr><td><code>app.py</code></td><td>Streamlit page; displays results only</td><td><code>load</code> (cached per process)</td></tr>
-  <tr><td><code>evals/</code></td><td>Question set, metrics, experiment runs (<span class="todo">planned</span>, Phases 7-8, 11)</td><td>-</td></tr>
+  <tr><td><code>app.py</code></td><td>Streamlit page: answers with numbered sources, search-only fallback without credentials, 20 questions per session</td><td><code>load</code> (cached per process), <code>show_answer</code></td></tr>
+  <tr><td><code>rag/bm25.py</code>, <code>rag/rerank.py</code></td><td>Keyword search; optional cross-encoder reranking of the top 20</td><td><code>BM25Index</code>, <code>rerank</code>, <code>load_reranker</code></td></tr>
+  <tr><td><code>evals/</code></td><td>Question set and validator, retrieval metrics, answer-quality run</td><td><code>python -m evals.dataset</code>, <code>evals.run</code>, <code>evals.answers</code></td></tr>
 </table>
 
 <h3>Dependency direction</h3>
@@ -173,7 +174,7 @@ can be installed and reused by another project.</p>
   <tr><td><code>SearchResult</code></td><td><code>chunk, score, method</code></td><td>Score is finite; comparable only within one method</td></tr>
   <tr><td><code>Answer</code></td><td><code>text, citations, found, tokens, seconds, cost</code></td><td>Citations are chunks that were actually retrieved; <code>found=False</code> means refusal</td></tr>
   <tr><td><code>IndexManifest</code></td><td>spec (model, revision, chunking, corpus fingerprint) + dimension, count, built_at</td><td>An index is used only if its spec matches the current code and documents</td></tr>
-  <tr><td><code>EvaluationQuestion</code></td><td><code>question, source, evidence, split</code></td><td><span class="todo">planned</span> (Phase 7)</td></tr>
+  <tr><td><code>EvaluationQuestion</code></td><td><code>question, source, evidence, split, topic</code></td><td>Evidence is an exact quote from the source; a topic belongs to one split</td></tr>
 </table>
 
 <!-- ============================================================ -->
@@ -299,7 +300,7 @@ about 556 MB memory.</p>
   <tr><td>8</td><td>Evaluation script: Recall@5, MRR, seconds per query</td><td class="done">Done (vector baseline: Recall@5 0.629, MRR 0.380)</td></tr>
   <tr><td>9</td><td>BM25 and Reciprocal Rank Fusion</td><td class="done">Done (hybrid MRR 0.427 vs vector 0.380)</td></tr>
   <tr><td>10</td><td>Reranking</td><td class="done">Done (hybrid + rerank Recall@5 0.714)</td></tr>
-  <tr><td>11</td><td>Chunk-size experiments, held-out evaluation, answer quality</td><td class="todo">Planned</td></tr>
+  <tr><td>11</td><td>Chunk-size experiments, held-out evaluation, answer quality</td><td class="done">Done (held-out Recall@5 0.800, MRR 0.586)</td></tr>
 </table>
 
 <!-- ============================================================ -->
@@ -308,6 +309,8 @@ about 556 MB memory.</p>
 uv run python -m rag.ingest                     # build or update the index
 uv run python -m rag.retrieve "question" -k 5   # search only
 uv run python -m rag.answer "question"          # grounded answer (needs .env key and model)
+uv run python -m evals.dataset                  # validate the question set
+uv run python -m evals.run --mode hybrid --rerank  # Recall@5, MRR, latency on dev
 uv run python -m rag.index_release tag          # release tag the code expects
 uv run python -m rag.index_release download     # install the matching published index
 uv run streamlit run app.py                     # local web page

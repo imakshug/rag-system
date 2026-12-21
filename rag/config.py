@@ -7,7 +7,7 @@ are not printed by accident in logs, reprs or validation errors.
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import Self
+from typing import Literal, Self
 
 from pydantic import Field, SecretStr, ValidationError, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict, SettingsError
@@ -75,11 +75,15 @@ class Settings(BaseSettings):
     reranker_model_revision: str = Field(
         default="233902d25c440f23af6f7d6e94d2946bac0bee0a", min_length=1
     )
+    # How the app and `python -m rag.answer` search (chosen in Phase 11).
+    search_mode: Literal["vector", "bm25", "hybrid"] = "hybrid"
+    search_rerank: bool = True
     rrf_k: int = Field(default=60, ge=1, le=1000)  # Reciprocal Rank Fusion constant
 
     # Chunking, measured in characters.
-    chunk_size: int = Field(default=800, gt=0, le=8000)
-    chunk_overlap: int = Field(default=100, ge=0)
+    # Chosen in Phase 11 on dev questions (see docs/PLAN.md).
+    chunk_size: int = Field(default=1200, gt=0, le=8000)
+    chunk_overlap: int = Field(default=150, ge=0)
 
     @model_validator(mode="after")
     def _check_chunking(self) -> Self:
