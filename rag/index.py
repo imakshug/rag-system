@@ -14,6 +14,7 @@ index, validates it, and only then points ACTIVE at it with one atomic file
 replace, so a crash at any step leaves the previous index in use.
 """
 
+import hashlib
 import json
 import logging
 import os
@@ -21,6 +22,7 @@ import re
 import secrets
 import shutil
 import sys
+import tarfile
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -630,3 +632,68 @@ def rollback(index_dir: Path) -> str:
             _switch_active(index_dir, name)
             return name
     raise IndexStoreError(f"No earlier complete index to roll back to. {REBUILD_HINT}")
+
+
+# --- archives: publishing a build and installing a published one ----------------------
+
+
+def _spec_of(manifest: IndexSpec) -> IndexSpec:
+    return IndexSpec(**{name: getattr(manifest, name) for name in IndexSpec.model_fields})
+
+
+def spec_tag(spec: IndexSpec) -> str:
+    """A name for the only index that matches `spec`, used as the release tag."""
+    digest = hashlib.sha256(_spec_of(spec).model_dump_json().encode()).hexdigest()
+    return f"index-{digest[:16]}"
+
+
+def export_active(index_dir: Path, archive: Path) -> IndexManifest:
+    """Write the active build to a .tar.gz archive and return its manifest."""
+    with open_index(index_dir) as index:
+        name, manifest = index.name, index.manifest
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(archive, "w:gz") as tar:
+        tar.add(_builds_root(index_dir) / name, arcname=name)
+    return manifest
+
+
+def install_archive(archive: Path, index_dir: Path, expected: IndexSpec) -> str:
+    """Unpack a published build, check it matches `expected`, and make it active."""
+    with ingest_lock(index_dir):
+        previous = active_build_name(index_dir)
+        staging = index_dir / f"install-{secrets.token_hex(4)}"
+        try:
+            name = _unpack(archive, staging)
+            manifest = _read_manifest(staging / name)
+            differences = spec_mismatches(manifest, expected)
+            if differences:
+                raise IndexStoreError(
+                    f"The downloaded index does not match ({', '.join(differences)})."
+                )
+            target = _builds_root(index_dir) / name
+            if not target.exists():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(staging / name, target)
+            with ChunkIndex(target, manifest) as index:
+                if index.count() != manifest.chunk_count:
+                    raise IndexStoreError("The downloaded index is incomplete.")
+            _switch_active(index_dir, name)
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+        _prune(index_dir, keep={name, previous} if previous else {name})
+    return name
+
+
+def _unpack(archive: Path, destination: Path) -> str:
+    """Extract an archive holding exactly one build folder; return the folder's name."""
+    try:
+        with tarfile.open(archive, "r:gz") as tar:
+            roots = {Path(member.name).parts[0] for member in tar.getmembers()}
+            name = roots.pop() if len(roots) == 1 else ""
+            if not _BUILD_NAME.match(name):
+                raise IndexStoreError("The archive is not an index build.")
+            # The "data" filter refuses absolute paths, ".." and links leaving the folder.
+            tar.extractall(destination, filter="data")
+    except (tarfile.TarError, OSError, EOFError) as err:
+        raise IndexStoreError(f"The index archive is damaged: {type(err).__name__}") from err
+    return name

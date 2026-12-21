@@ -53,6 +53,9 @@ class Settings(BaseSettings):
     # Corpus and index locations.
     data_dir: Path = Path("data")
     index_dir: Path = Path("index")
+    # Where prebuilt indexes are published, one release per index spec (see
+    # rag/index_archive.py). Empty disables downloading.
+    index_release_url: str = "https://github.com/imakshug/rag-system/releases/download"
 
     # Ingestion. The corpus's own exclusions live in `<data_dir>/exclude.txt`;
     # these patterns are added to them. Patterns match paths relative to data_dir

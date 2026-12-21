@@ -134,6 +134,7 @@ Settings come from environment variables or `.env` (saved as UTF-8), with enviro
 | `EXCLUDE_PATTERNS` | none | Extra JSON list of paths under `DATA_DIR` to leave out, added to the corpus's own list in `data/exclude.txt`; `*` matches any characters |
 | `MAX_FILES` | `2000` | Ingestion stops with an error above this many files |
 | `MAX_FILE_BYTES` | `2000000` | Larger files are skipped and reported |
+| `INDEX_RELEASE_URL` | `https://github.com/imakshug/rag-system/releases/download` | Where the app downloads a prebuilt index when none matches locally; empty disables downloading |
 
 ## Deployment dependencies
 
@@ -142,6 +143,20 @@ Settings come from environment variables or `.env` (saved as UTF-8), with enviro
 ```bash
 uv export --frozen --no-dev --no-hashes --no-emit-project -o requirements.txt
 pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.txt
+```
+
+## Hosting (search-only preview)
+
+`app.py` is a search-only Streamlit page, hosted on Streamlit Community Cloud (entry point `app.py`, Python 3.12). The host does not build the index:
+
+1. After changing the documents, chunking or embedding settings, run the **Build index** workflow on GitHub (Actions tab, or `gh workflow run "Build index"`). It builds the index and publishes it as a release tagged with a fingerprint of the documents and settings, and skips the build if that release already exists.
+2. At start-up the app uses a matching local index, or downloads the release whose tag matches its own code. A mismatched index is never used; if no release matches, the page says to run the workflow.
+
+```bash
+uv run python -m rag.index_release tag                        # tag the current code expects
+uv run python -m rag.index_release export dist/index.tar.gz   # archive the active index
+uv run python -m rag.index_release download                   # install the matching release
+uv run streamlit run app.py                                   # run the page locally
 ```
 
 ## Corpus and license
