@@ -89,7 +89,7 @@ If the evidence is missing, it refuses instead of guessing.</p>
   <tr><td>Corpus</td><td>FastAPI English docs (Markdown) in <code>data/</code>, about 1,659 chunks</td></tr>
   <tr><td>Embeddings</td><td>Local <code>BAAI/bge-small-en-v1.5</code>, 384 dimensions, pinned revision, CPU</td></tr>
   <tr><td>Vector store</td><td>Chroma (persistent, cosine), one build per folder with a manifest</td></tr>
-  <tr><td>Keyword search / fusion / reranker</td><td>BM25, Reciprocal Rank Fusion, <code>cross-encoder/ms-marco-MiniLM-L-6-v2</code> (<span class="todo">planned</span>, Phases 9-10)</td></tr>
+  <tr><td>Keyword search / fusion / reranker</td><td>BM25 and Reciprocal Rank Fusion (<code>bm25.py</code>, <code>retrieve.py</code>); reranker <code>cross-encoder/ms-marco-MiniLM-L-6-v2</code> (<code>rerank.py</code>)</td></tr>
   <tr><td>LLM</td><td>OpenRouter, through <code>rag/llm.py</code> only</td></tr>
   <tr><td>UI and hosting</td><td>Streamlit; Streamlit Community Cloud; index published as a GitHub release</td></tr>
 </table>
@@ -115,8 +115,8 @@ pipeline that builds the index, and an online <b>question answering</b> pipeline
   <rect class="b4" x="10" y="160" width="100" height="50" rx="6"/><text x="60" y="190" text-anchor="middle">Question</text>
   <rect class="b1" x="140" y="160" width="120" height="50" rx="6"/><text x="200" y="183" text-anchor="middle">Validate</text><text x="200" y="199" text-anchor="middle" class="small">retrieve.py</text>
   <rect class="b1" x="290" y="155" width="130" height="28" rx="6"/><text x="355" y="174" text-anchor="middle">Vector search</text>
-  <rect class="b1" x="290" y="190" width="130" height="28" rx="6" stroke-dasharray="4 3"/><text x="355" y="209" text-anchor="middle">BM25 (planned)</text>
-  <rect class="b1" x="450" y="160" width="120" height="50" rx="6" stroke-dasharray="4 3"/><text x="510" y="183" text-anchor="middle">RRF + rerank</text><text x="510" y="199" text-anchor="middle" class="small">planned</text>
+  <rect class="b1" x="290" y="190" width="130" height="28" rx="6"/><text x="355" y="209" text-anchor="middle">BM25 (bm25.py)</text>
+  <rect class="b1" x="450" y="160" width="120" height="50" rx="6"/><text x="510" y="183" text-anchor="middle">RRF + rerank</text><text x="510" y="199" text-anchor="middle" class="small">optional</text>
   <rect class="b2" x="600" y="160" width="120" height="50" rx="6"/><text x="660" y="183" text-anchor="middle">LLM</text><text x="660" y="199" text-anchor="middle" class="small">llm.py</text>
   <rect class="b2" x="750" y="160" width="120" height="50" rx="6"/><text x="810" y="183" text-anchor="middle">Citation check</text><text x="810" y="199" text-anchor="middle" class="small">answer.py</text>
   <path class="arrow" d="M110,185 H138"/><path class="arrow" d="M260,180 L288,170"/><path class="arrow" d="M260,190 L288,203"/>
@@ -295,10 +295,10 @@ about 556 MB memory.</p>
   <tr><td>4</td><td>Vector search (+ hosting check code)</td><td class="done">Done</td></tr>
   <tr><td>5</td><td>LLM client, retries, logging</td><td class="done">Done</td></tr>
   <tr><td>6</td><td>Grounded answers, citations, refusal</td><td class="done">Done (3 real answers spot-checked)</td></tr>
-  <tr><td>7</td><td>Evaluation dataset (50 questions + unanswerable set)</td><td class="todo">Planned</td></tr>
-  <tr><td>8</td><td>Evaluation script: Recall@5, MRR, seconds per query</td><td class="todo">Planned</td></tr>
-  <tr><td>9</td><td>BM25 and Reciprocal Rank Fusion</td><td class="todo">Planned</td></tr>
-  <tr><td>10</td><td>Reranking</td><td class="todo">Planned</td></tr>
+  <tr><td>7</td><td>Evaluation dataset (50 questions + unanswerable set)</td><td class="done">Done</td></tr>
+  <tr><td>8</td><td>Evaluation script: Recall@5, MRR, seconds per query</td><td class="done">Done (vector baseline: Recall@5 0.629, MRR 0.380)</td></tr>
+  <tr><td>9</td><td>BM25 and Reciprocal Rank Fusion</td><td class="done">Done (hybrid MRR 0.427 vs vector 0.380)</td></tr>
+  <tr><td>10</td><td>Reranking</td><td class="done">Done (hybrid + rerank Recall@5 0.714)</td></tr>
   <tr><td>11</td><td>Chunk-size experiments, held-out evaluation, answer quality</td><td class="todo">Planned</td></tr>
 </table>
 

@@ -134,10 +134,8 @@ def test_surrounding_whitespace_is_ignored(settings: Settings) -> None:
         ("q", MAX_K + 1, "vector", False, "k must be"),
         ("q", True, "vector", False, "k must be"),
         ("q", 2.5, "vector", False, "k must be"),
-        ("q", 5, "bm25", False, "not available yet"),
-        ("q", 5, "hybrid", False, "not available yet"),
         ("q", 5, "semantic", False, "Unknown search mode"),
-        ("q", 5, "vector", True, "Reranking is not available"),
+        ("q", 5, "vector", True, "Reranking is not configured"),
     ],
 )
 def test_invalid_queries_are_rejected_before_embedding(

@@ -38,6 +38,7 @@ packages = ["rag"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]  # lets tests import the evals scripts
 addopts = "-ra --strict-markers"
 markers = [
     "model: loads the real embedding model (downloaded on first use, about 130 MB)",

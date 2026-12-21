@@ -1,4 +1,5 @@
-"""Search the index: vector search now; BM25, hybrid and reranking come later.
+"""Search the index: vector, BM25 keyword, or hybrid (Reciprocal Rank Fusion of both),
+optionally reranked by a local cross-encoder.
 
     with Retriever.from_settings(load_settings()) as retriever:
         results = retriever.search("How do I declare a path parameter?", k=5)
@@ -9,20 +10,26 @@ From the project folder, `python -m rag.retrieve "question"` prints the top resu
 import argparse
 import logging
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from functools import cached_property
 from typing import Literal, Self, get_args
 
+from rag.bm25 import BM25Index
 from rag.config import ConfigError, Settings, get_settings
 from rag.embedding import Embedder, EmbeddingError, load_embedder
 from rag.index import ChunkIndex, IndexStoreError, open_index
 from rag.ingest import IngestError, current_spec
-from rag.models import SearchResult
+from rag.models import Chunk, SearchResult
+from rag.rerank import Reranker, load_reranker
+from rag.rerank import rerank as rerank_chunks
 
 SearchMode = Literal["vector", "bm25", "hybrid"]
 
 MAX_QUESTION_CHARS = 1000
 MAX_K = 50
 DEFAULT_K = 5
+DEFAULT_RRF_K = 60
+RERANK_CANDIDATES = 20  # first-stage results the cross-encoder rescores
 
 
 class InvalidQueryError(ValueError):
@@ -39,17 +46,36 @@ def _validate(question: str, k: int, mode: str, rerank: bool) -> str:
         raise InvalidQueryError(f"k must be a whole number from 1 to {MAX_K}.")
     if mode not in get_args(SearchMode):
         raise InvalidQueryError(f"Unknown search mode '{mode}'.")
-    if mode != "vector":
-        raise InvalidQueryError(f"Search mode '{mode}' is not available yet; use 'vector'.")
-    if rerank:
-        raise InvalidQueryError("Reranking is not available yet.")
     return question.strip()
+
+
+def reciprocal_rank_fusion(
+    rankings: Sequence[Sequence[tuple[Chunk, float]]], rrf_k: int = DEFAULT_RRF_K
+) -> list[tuple[Chunk, float]]:
+    """Combine ranked lists by rank, not score: each list adds 1 / (rrf_k + rank).
+
+    Chunks are deduplicated by ID; ties are broken by chunk ID.
+    """
+    scores: dict[str, float] = {}
+    chunks: dict[str, Chunk] = {}
+    for ranking in rankings:
+        for rank, (chunk, _) in enumerate(ranking, start=1):
+            scores[chunk.id] = scores.get(chunk.id, 0.0) + 1 / (rrf_k + rank)
+            chunks[chunk.id] = chunk
+    order = sorted(scores, key=lambda chunk_id: (-scores[chunk_id], chunk_id))
+    return [(chunks[chunk_id], scores[chunk_id]) for chunk_id in order]
 
 
 class Retriever:
     """Searches one opened index with one loaded embedder. Close it when done."""
 
-    def __init__(self, index: ChunkIndex, embedder: Embedder) -> None:
+    def __init__(
+        self,
+        index: ChunkIndex,
+        embedder: Embedder,
+        rrf_k: int = DEFAULT_RRF_K,
+        reranker_loader: Callable[[], Reranker] | None = None,
+    ) -> None:
         manifest = index.manifest
         actual = (embedder.model_name, embedder.revision, embedder.dimension)
         expected = (
@@ -62,8 +88,12 @@ class Retriever:
                 f"The embedder {actual} does not match the index {expected}. "
                 "Rebuild it with `python -m rag.ingest`."
             )
+        if rrf_k < 1:
+            raise ValueError("rrf_k must be at least 1.")
         self._index = index
         self._embedder = embedder
+        self._rrf_k = rrf_k
+        self._reranker_loader = reranker_loader
 
     @classmethod
     def from_settings(cls, settings: Settings) -> Self:
@@ -75,7 +105,12 @@ class Retriever:
         )
         index = open_index(settings.index_dir, current_spec(settings))
         try:
-            return cls(index, embedder)
+            return cls(
+                index,
+                embedder,
+                settings.rrf_k,
+                lambda: load_reranker(settings.reranker_model, settings.reranker_model_revision),
+            )
         except BaseException:
             index.close()
             raise
@@ -89,9 +124,43 @@ class Retriever:
     ) -> list[SearchResult]:
         """The `k` best chunks for `question`, best first, without duplicates."""
         text = _validate(question, k, mode, rerank)
-        vector = self._embedder.embed_query(text)
-        hits = self._index.nearest(vector, k)
-        return [SearchResult(chunk=chunk, score=score, method="vector") for chunk, score in hits]
+        if rerank and self._reranker_loader is None:
+            raise InvalidQueryError("Reranking is not configured for this retriever.")
+        depth = max(k, RERANK_CANDIDATES) if rerank else k
+        hits = self._first_stage(text, depth, mode)
+        if rerank:
+            reranked = rerank_chunks(text, [chunk for chunk, _ in hits], self._reranker)[:k]
+            return [SearchResult(chunk=c, score=s, method="rerank") for c, s in reranked]
+        return [SearchResult(chunk=chunk, score=score, method=mode) for chunk, score in hits]
+
+    def _first_stage(self, text: str, k: int, mode: SearchMode) -> list[tuple[Chunk, float]]:
+        if mode == "vector":
+            return self._vector(text, k)
+        if mode == "bm25":
+            return self._bm25.search(text, k)
+            # Fuse deeper candidate lists so a chunk ranked lower by one method can still win.
+        depth = min(MAX_K, max(20, 4 * k))
+        return reciprocal_rank_fusion(
+            [self._vector(text, depth), self._bm25.search(text, depth)], self._rrf_k
+        )[:k]
+
+    def _vector(self, text: str, k: int) -> list[tuple[Chunk, float]]:
+        return self._index.nearest(self._embedder.embed_query(text), k)
+
+    @cached_property
+    def _reranker(self) -> Reranker:
+        if self._reranker_loader is None:
+            raise InvalidQueryError("Reranking is not configured for this retriever.")
+        return self._reranker_loader()
+
+    @cached_property
+    def _bm25(self) -> BM25Index:
+        # Built on first keyword search (about a second), then reused.
+        return BM25Index(self._index.chunks())
+
+    def chunks(self) -> list[Chunk]:
+        """Every indexed chunk, ordered by source and position."""
+        return self._index.chunks()
 
     def close(self) -> None:
         self._index.close()
@@ -117,10 +186,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m rag.retrieve", description="Search the index.")
     parser.add_argument("question")
     parser.add_argument("-k", type=int, default=DEFAULT_K, help=f"results to show (1-{MAX_K})")
+    parser.add_argument("--mode", choices=get_args(SearchMode), default="vector")
+    parser.add_argument("--rerank", action="store_true", help="rerank with the cross-encoder")
     args = parser.parse_args(argv)
     try:
         with Retriever.from_settings(get_settings()) as retriever:
-            print(_format(retriever.search(args.question, k=args.k)))
+            print(
+                _format(
+                    retriever.search(args.question, k=args.k, mode=args.mode, rerank=args.rerank)
+                )
+            )
     except (ConfigError, IngestError, IndexStoreError, EmbeddingError, InvalidQueryError) as err:
         print(f"Error: {err}", file=sys.stderr)
         return 1

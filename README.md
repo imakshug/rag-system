@@ -22,18 +22,18 @@ Embedding and reranking run locally. Only answer generation calls a hosted model
 
 ## Status
 
-Phase 4 of 11: the FastAPI docs are loaded, split into chunks (155 files, about 1,650 chunks), embedded locally, stored in Chroma and searchable by vector similarity. Keyword and hybrid search, answering, evaluation and the web interface are not built yet. See the [implementation plan](docs/PLAN.md) for all phases.
+Phase 10 of 11: the FastAPI docs are loaded, split into chunks (155 files, about 1,650 chunks), embedded locally and stored in Chroma; search works by vector, BM25 keywords, hybrid (Reciprocal Rank Fusion) and optional cross-encoder reranking; grounded answers with validated citations come from OpenRouter (`python -m rag.answer "question"`); a 50-question evaluation set and script measure retrieval. Chunk-size experiments, the held-out run and the full web interface remain. See the [implementation plan](docs/PLAN.md) and the [architecture and flow guide](docs/architecture.html).
 
 ## Results
 
-Filled in only with measured numbers, once evaluation runs (Phase 8 onward). 50 questions: 35 for tuning, 15 held back for one final run.
+Measured numbers only. 50 questions: 35 for tuning (`dev`), 15 held back for one final run. Results below are `dev` only, chunk size 800, k=5 (`python -m evals.run --mode ... [--rerank]`). Seconds are median per query on a laptop CPU.
 
-| Retrieval | Recall@5 | MRR | Seconds per query |
+| Retrieval | Recall@5 | MRR | Seconds per query (p50) |
 |---|---|---|---|
-| Vector only | – | – | – |
-| BM25 only | – | – | – |
-| Hybrid (RRF) | – | – | – |
-| Hybrid + rerank | – | – | – |
+| Vector only | 0.629 (22/35) | 0.380 | 0.07 |
+| BM25 only | 0.543 (19/35) | 0.451 | 0.01 |
+| Hybrid (RRF) | 0.629 (22/35) | 0.427 | 0.07 |
+| Hybrid + rerank | 0.714 (25/35) | 0.409 | 2.16 |
 
 ## Design decisions
 
@@ -129,6 +129,8 @@ Settings come from environment variables or `.env` (saved as UTF-8), with enviro
 | `EMBEDDING_MODEL_REVISION` | `5c38ec7c…` | Pinned Hugging Face commit of the embedding model |
 | `EMBEDDING_BATCH_SIZE` | `32` | Chunks embedded per batch (bounds memory) |
 | `RERANKER_MODEL` | `cross-encoder/ms-marco-MiniLM-L-6-v2` | Local reranker |
+| `RERANKER_MODEL_REVISION` | `233902d2…` | Pinned Hugging Face commit of the reranker |
+| `RRF_K` | `60` | Reciprocal Rank Fusion constant for hybrid search (higher flattens rank differences) |
 | `CHUNK_SIZE` | `800` | Maximum chunk length in characters |
 | `CHUNK_OVERLAP` | `100` | Characters shared between neighbouring chunks |
 | `EXCLUDE_PATTERNS` | none | Extra JSON list of paths under `DATA_DIR` to leave out, added to the corpus's own list in `data/exclude.txt`; `*` matches any characters |

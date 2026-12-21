@@ -14,10 +14,10 @@ Build one phase at a time. After each phase: review the code, fix Critical and H
 | 4 | Vector search | 1 | Done |
 | 5 | LLM client, retries, logging | 2 | Done |
 | 6 | Grounded answers, citations, refusal | 2 | Done |
-| 7 | Evaluation dataset | 3 | Not started |
-| 8 | Evaluation script: Recall@5, MRR | 2 | Not started |
-| 9 | BM25 and Reciprocal Rank Fusion | 2 | Not started |
-| 10 | Reranking | 1 | Not started |
+| 7 | Evaluation dataset | 3 | Done |
+| 8 | Evaluation script: Recall@5, MRR | 2 | Done |
+| 9 | BM25 and Reciprocal Rank Fusion | 2 | Done |
+| 10 | Reranking | 1 | Done |
 | 11 | Chunk-size experiments, final held-out evaluation, answer quality | 2 | Not started |
 | — | Hosting check (after Phase 4), minimal deployment (after Phase 6) | — | Hosting check: code done, deployment pending |
 | — | Streamlit interface, README, final deployment | — | After Phase 11 |
@@ -247,6 +247,8 @@ Tests: valid file passes; each invalid case reported clearly. Held-out questions
 
 15 held-out questions is a small sample (one question is about 7 points), so reports give counts alongside percentages.
 
+Result: `evals/questions.jsonl` (35 dev, 15 held-out; dev topics: path and query parameters, body, responses, errors, background tasks, forms and files, mounting, middleware, headers and cookies, OpenAPI, tooling, dependencies, configuration and lifecycle, structure; held-out topics: security, deployment, testing) and `evals/unanswerable.jsonl` (12 questions). `python -m evals.dataset` validates both and prints the dataset hash. The questions and quotes were written by the assistant and should be skimmed by a person before final results are trusted.
+
 ## Phase 8: Evaluation script
 
 **Goal:** measure Recall@5, MRR and seconds per query.
@@ -259,6 +261,14 @@ Tests: valid file passes; each invalid case reported clearly. Held-out questions
 
 Tests: metrics on hand-built cases; empty retrieval; evidence never found; rank ordering; latency averaging; output format. Then run and record the vector-only baseline.
 
+Vector-only baseline (dev, 35 questions, chunk size 800, k=5; `evals/results/20261221T131341Z-dev-vector-c800.json`):
+
+| Variant | Recall@5 | MRR | Seconds per query (p50 / p95 / max) |
+|---|---|---|---|
+| Vector only | 0.629 (22/35) | 0.380 | 0.068 / 0.226 / 0.580 |
+
+No evidence quote was split across chunks. 13 misses, mostly questions worded differently from the docs (for example "404 error" for `HTTPException`, "images and CSS" for `StaticFiles`), which is where keyword search may help.
+
 ## Phase 9: BM25 and Reciprocal Rank Fusion
 
 **Goal:** keyword search plus hybrid search.
@@ -270,6 +280,18 @@ Tests: metrics on hand-built cases; empty retrieval; evidence never found; rank 
 
 Tests: BM25 finds exact identifiers; RRF arithmetic; a chunk found by one or both methods; duplicates removed; mode selection. Record measured results for vector, BM25 and hybrid.
 
+Implementation: `rag/bm25.py` (Okapi BM25, k1=1.5, b=0.75, over heading + text; identifiers kept whole and split at underscores; a short list of question words dropped), built on the first keyword search. Hybrid fuses the top max(20, 4k) candidates of each method with RRF (`RRF_K`, default 60).
+
+Dev results (35 questions, chunk size 800, k=5, RRF_K=60, untuned):
+
+| Variant | Recall@5 | MRR | Seconds per query (p50 / p95 / max) |
+|---|---|---|---|
+| Vector only | 0.629 (22/35) | 0.380 | 0.068 / 0.226 / 0.580 |
+| BM25 only | 0.543 (19/35) | 0.451 | 0.009 / 0.016 / 0.466 |
+| Hybrid | 0.629 (22/35) | 0.427 | 0.069 / 0.275 / 0.734 |
+
+BM25 ranks its hits higher (best MRR) but misses paraphrased questions; hybrid keeps vector's recall and improves MRR by 0.047, about 1.6 questions' worth on 35. That is too small to justify changing the default yet: vector stays the default until reranking is measured (Phase 10) and the final choice is made in Phase 11. BM25's max time includes building its index on the first query (about 0.45 s).
+
 ## Phase 10: Reranking
 
 **Goal:** rerank hybrid candidates with `cross-encoder/ms-marco-MiniLM-L-6-v2`.
@@ -279,6 +301,22 @@ Tests: BM25 finds exact identifiers; RRF arithmetic; a chunk found by one or bot
 - Added latency recorded; clear errors on model failure
 
 Tests: known example reordered; metadata kept; empty input; disabled reranking keeps order; output size bounded; latency recorded. Record measured results for hybrid + rerank.
+
+Implementation: `rag/rerank.py`, model pinned to revision `233902d2` (the Hub now names it `cross-encoder/ms-marco-MiniLM-L6-v2`; the old name redirects). `search(..., rerank=True)` takes the top 20 first-stage results of the chosen mode, rescores heading + text with the cross-encoder and returns the top k (`method="rerank"`). The model loads on the first reranked search and is reused.
+
+Dev results (35 questions, chunk size 800, k=5, 20 candidates):
+
+| Variant | Recall@5 | MRR | Seconds per query (p50 / p95) |
+|---|---|---|---|
+| Vector only | 0.629 (22/35) | 0.380 | 0.068 / 0.226 |
+| BM25 only | 0.543 (19/35) | 0.451 | 0.009 / 0.016 |
+| Hybrid | 0.629 (22/35) | 0.427 | 0.069 / 0.275 |
+| Vector + rerank | 0.571 (20/35) | 0.356 | 3.007 / 5.092 |
+| Hybrid + rerank | 0.714 (25/35) | 0.409 | 2.160 / 7.391 |
+
+- Hybrid + rerank finds 3 more questions than any other variant, but ranks the hit slightly lower on average than hybrid alone (MRR 0.409 vs 0.427).
+- Reranking vector candidates alone made results worse: the cross-encoder cannot recover chunks the first stage never returned.
+- Cost: reranking adds about 2-3 s per question on this laptop CPU (20 pairs), roughly 30 times hybrid. The first reranked query also loads the model (127 s including the first download; about 5 s once cached). Fewer candidates would cut this; Phase 11 measures that on dev.
 
 ## Phase 11: Chunk-size experiments, final evaluation, answer quality
 

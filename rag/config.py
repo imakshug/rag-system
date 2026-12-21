@@ -72,6 +72,10 @@ class Settings(BaseSettings):
     )
     embedding_batch_size: int = Field(default=32, gt=0, le=256)
     reranker_model: str = Field(default="cross-encoder/ms-marco-MiniLM-L-6-v2", min_length=1)
+    reranker_model_revision: str = Field(
+        default="233902d25c440f23af6f7d6e94d2946bac0bee0a", min_length=1
+    )
+    rrf_k: int = Field(default=60, ge=1, le=1000)  # Reciprocal Rank Fusion constant
 
     # Chunking, measured in characters.
     chunk_size: int = Field(default=800, gt=0, le=8000)

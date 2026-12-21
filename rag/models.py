@@ -66,6 +66,18 @@ class SearchResult(BaseModel):
         return value
 
 
+class EvaluationQuestion(BaseModel):
+    """One retrieval test case. `evidence` is a short exact quote from `source`."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    question: str = Field(min_length=1)
+    source: str = Field(min_length=1, description="Path relative to the data folder")
+    evidence: str = Field(min_length=1)
+    split: Literal["dev", "heldout"]
+    topic: str = Field(min_length=1, description="Related questions share a topic and split")
+
+
 class Answer(BaseModel):
     """A grounded answer. `found` is False for refusals; `citations` are validated chunks."""
 
