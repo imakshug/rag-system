@@ -61,14 +61,40 @@ def test_prune_expires_then_evicts_and_cascades(store: PostgresStore, url: str) 
     store.add("old", "a.md", chunks(1), NOW)
     store.add("mid", "b.md", chunks(1), NOW + timedelta(days=5))
     store.add("new", "c.md", chunks(2), NOW + timedelta(days=6))
-    assert store.prune(cutoff=NOW + timedelta(days=1), keep=1) == 2
+    assert store.prune(cutoff=NOW + timedelta(days=1), keep=1, max_bytes=10**9) == 2
     assert store.open("new", NOW + timedelta(days=6), NOW) is not None
     assert store.open("mid", NOW + timedelta(days=6), NOW) is None
     assert store.delete("new") is True
     assert store.delete("new") is False
     with psycopg.connect(url) as conn:
         assert conn.execute("SELECT count(*) FROM chunks").fetchone() == (0,)
-    assert store.prune(NOW, 10) == 0
+    assert store.prune(NOW, 10, 10**9) == 0
+
+
+def test_prune_evicts_the_least_recently_used_over_the_size_cap(store: PostgresStore) -> None:
+    for day, name in enumerate(["a", "b", "c"]):
+        store.add(name, f"{name}.txt", chunks(1), NOW + timedelta(days=day), file=b"x" * 1000)
+    assert store.prune(NOW, 10, 2500) == 1
+    assert store.summary("a", NOW) is None
+    assert store.summary("b", NOW) is not None and store.summary("c", NOW) is not None
+
+
+def test_original_file_round_trips_and_cascades(store: PostgresStore, url: str) -> None:
+    data = bytes(range(256)) * 10
+    store.add("doc1", "a.pdf", chunks(2), NOW, "{}", file=data)
+    store.add("old", "b.pdf", chunks(1), NOW)
+    assert store.file("doc1", NOW) == ("a.pdf", data)
+    assert store.file("old", NOW) is None  # stored without its file
+    assert store.file("doc1", NOW + timedelta(days=1)) is None
+    found = store.summary("doc1", NOW)
+    assert found is not None and (found.filename, found.chunks, found.overview) == (
+        "a.pdf",
+        2,
+        "{}",
+    )
+    store.delete("doc1")
+    with psycopg.connect(url) as conn:
+        assert conn.execute("SELECT count(*) FROM files").fetchone() == (0,)
 
 
 def test_upload_round_trip(store: PostgresStore) -> None:
@@ -77,3 +103,15 @@ def test_upload_round_trip(store: PostgresStore) -> None:
     hits = uploads.searcher(result.document_id).search("blue folder", k=3, mode="hybrid")
     assert hits[0].chunk.source == "notes.md"
     assert "blue folder" in hits[0].chunk.text
+
+
+def test_image_previews_are_stored_and_cascade(store: PostgresStore, url: str) -> None:
+    store.add("doc1", "a.png", [StoredChunk(0, "image 1", "t", [1.0], 1)], NOW, images=[b"jpeg"])
+    found = store.open("doc1", NOW, NOW)
+    assert found is not None and found.chunks[0].image == 1
+    assert store.image("doc1", 1, NOW) == b"jpeg"
+    assert store.image("doc1", 2, NOW) is None
+    assert store.image("doc1", 1, NOW + timedelta(days=1)) is None
+    store.delete("doc1")
+    with psycopg.connect(url) as conn:
+        assert conn.execute("SELECT count(*) FROM images").fetchone() == (0,)

@@ -1,11 +1,13 @@
 """The only module that calls the model provider (OpenRouter).
 
 `OpenRouterClient.complete(system, user)` sends one chat request and returns a
-`Completion`. Timeouts, rate limits and server errors are retried at most twice with
-increasing delay; permanent errors (bad key, bad request) fail at once. Errors never
+`Completion`; `describe_image(system, jpeg)` does the same for one image. Timeouts,
+rate limits and server errors are retried at most twice with increasing delay;
+permanent errors (bad key, bad request) fail at once. Errors never
 contain the key or the prompt.
 """
 
+import base64
 import http.client
 import json
 import logging
@@ -52,6 +54,10 @@ class LLM(Protocol):
     def complete(self, system: str, user: str) -> Completion: ...
 
 
+class VisionLLM(Protocol):
+    def describe_image(self, system: str, jpeg: bytes) -> Completion: ...
+
+
 # (url, headers, body, timeout) -> (HTTP status, response body)
 Post = Callable[[str, dict[str, str], bytes, float], tuple[int, bytes]]
 
@@ -89,12 +95,19 @@ class OpenRouterClient:
             raise LLMError("The prompt is empty.")
         if len(system) + len(user) > MAX_PROMPT_CHARS:
             raise LLMError(f"The prompt is longer than {MAX_PROMPT_CHARS} characters.")
+        return self._send(system, user)
+
+    def describe_image(self, system: str, jpeg: bytes) -> Completion:
+        url = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()
+        return self._send(system, [{"type": "image_url", "image_url": {"url": url}}])
+
+    def _send(self, system: str, content: str | list[dict[str, Any]]) -> Completion:
         body = json.dumps(
             {
                 "model": self.model,
                 "messages": [
                     {"role": "system", "content": system},
-                    {"role": "user", "content": user},
+                    {"role": "user", "content": content},
                 ],
                 "max_tokens": MAX_OUTPUT_TOKENS,
                 "temperature": 0,

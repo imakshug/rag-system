@@ -76,8 +76,8 @@
 <h1>Document Assistant RAG</h1>
 <p class="lead">Architecture, code flow and execution flow of a retrieval-augmented question
 answering system: upload a document and ask about it, with the FastAPI documentation as the
-built-in sample. Written for developers joining the project. Retrieval, the API, the web app and
-uploads, overview and chat are built; public deployment waits on cloud billing.</p>
+evaluated corpus. Written for developers joining the project. Retrieval, the API, the web app and
+uploads, overview, chat and images are built; public deployment waits on cloud billing.</p>
 
 <!-- ============================================================ -->
 <h2 id="overview">1. Overview</h2>
@@ -110,7 +110,7 @@ arrives.</p>
   <defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8d96a0"/></marker></defs>
   <rect class="b4" x="180" y="10" width="600" height="50" rx="6"/><text x="480" y="32" text-anchor="middle" font-weight="600">Browser</text><text x="480" y="49" text-anchor="middle" class="small">user interaction</text>
   <path class="arrow" d="M480,60 V82"/>
-  <rect class="b1" x="180" y="84" width="600" height="50" rx="6"/><text x="480" y="106" text-anchor="middle" font-weight="600">Frontend: React + TypeScript</text><text x="480" y="123" text-anchor="middle" class="small">upload, search, ask, citations (web/)</text>
+  <rect class="b1" x="180" y="84" width="600" height="50" rx="6"/><text x="480" y="106" text-anchor="middle" font-weight="600">Frontend: React + TypeScript</text><text x="480" y="123" text-anchor="middle" class="small">upload, search, ask, citations, image previews (web/)</text>
   <path class="arrow" d="M480,134 V156"/>
   <rect class="b1" x="180" y="158" width="600" height="50" rx="6"/><text x="480" y="180" text-anchor="middle" font-weight="600">Backend: FastAPI</text><text x="480" y="197" text-anchor="middle" class="small">validation, API, orchestration, rate limits (api/main.py) - reached over HTTPS / REST</text>
   <path class="arrow" d="M480,208 V230"/>
@@ -138,13 +138,15 @@ treated as untrusted data.</div>
   <tr><td><code>rag/index.py</code></td><td>Chroma storage, manifest, build-then-switch, writer lock, rollback, archive export/install</td><td><code>build_index</code>, <code>open_index</code>, <code>ChunkIndex.nearest</code>, <code>rollback</code>, <code>install_archive</code></td></tr>
   <tr><td><code>rag/index_release.py</code></td><td>Publishes an index as a release and installs the one matching the code</td><td><code>ensure_index</code>, <code>download</code>, <code>release_url</code></td></tr>
   <tr><td><code>rag/retrieve.py</code></td><td>Input validation and search; loads model and index once</td><td><code>Retriever.from_settings</code>, <code>Retriever.search</code></td></tr>
-  <tr><td><code>rag/llm.py</code></td><td>The only OpenRouter caller: timeout, retries, token and cost accounting</td><td><code>OpenRouterClient.complete</code>, <code>Completion</code>, <code>LLMError</code></td></tr>
+  <tr><td><code>rag/llm.py</code></td><td>The only OpenRouter caller: timeout, retries, token and cost accounting</td><td><code>OpenRouterClient.complete</code>, <code>describe_image</code>, <code>Completion</code>, <code>LLMError</code></td></tr>
   <tr><td><code>rag/answer.py</code></td><td>Prompt building, citation validation, refusal</td><td><code>ask</code>, <code>build_prompt</code>, <code>main</code></td></tr>
   <tr><td><code>app.py</code></td><td>Streamlit page: answers with numbered sources, search-only fallback without credentials, 20 questions per session</td><td><code>load</code> (cached per process), <code>show_answer</code></td></tr>
   <tr><td><code>rag/bm25.py</code>, <code>rag/rerank.py</code></td><td>Keyword search; optional cross-encoder reranking of the top 20</td><td><code>BM25Index</code>, <code>rerank</code>, <code>load_reranker</code></td></tr>
   <tr><td><code>api/main.py</code></td><td>HTTP endpoints, rate limits, upload size cut-off, error to status mapping</td><td><code>create_app</code>, <code>load_services</code></td></tr>
-  <tr><td><code>rag/parsing.py</code></td><td>Text from PDF, DOCX, TXT and Markdown, with type and size checks</td><td><code>parse_upload</code></td></tr>
+  <tr><td><code>rag/parsing.py</code></td><td>Text and images from PDF, DOCX, TXT, Markdown and image files, with type and size checks</td><td><code>parse_upload</code></td></tr>
+  <tr><td><code>rag/images.py</code></td><td>Bounded image decoding and previews; parallel image descriptions with a deadline</td><td><code>collect</code>, <code>describe</code></td></tr>
   <tr><td><code>rag/uploads.py</code></td><td>Chunk, embed, store, search and delete one uploaded document</td><td><code>Uploads</code>, <code>DocumentSearcher</code></td></tr>
+  <tr><td><code>rag/reading.py</code></td><td>Reads uploads in the background, one at a time, with progress and cancel</td><td><code>ReadingQueue</code></td></tr>
   <tr><td><code>rag/document_store.py</code></td><td>Storage interface and its Postgres implementation</td><td><code>DocumentStore</code>, <code>PostgresStore</code></td></tr>
   <tr><td><code>rag/overview.py</code>, <code>rag/chat.py</code></td><td>Cited overview at upload; rewrite of follow-up questions</td><td><code>build_overview</code>, <code>standalone_question</code></td></tr>
   <tr><td><code>web/src/</code></td><td>React page: upload, ask, search, sources, warm-up and error states</td><td><code>App.tsx</code>, <code>api.ts</code></td></tr>
@@ -162,7 +164,9 @@ retrieve  -> config, embedding, index, ingest, models
 index_release -> config, index, ingest
 llm       -> config
 answer    -> retrieve, llm, models
-uploads   -> chunking, parsing, embedding, rerank, retrieve, document_store, models
+images    -> llm
+parsing   -> images
+uploads   -> images, llm, chunking, parsing, embedding, rerank, retrieve, document_store, models
 api       -> answer, uploads, document_store, retrieve, llm, config
 app.py    -> config, index_release, retrieve   (UI only)</pre>
 <p>There are no cycles: lower layers never import higher ones, so the <code>rag</code> package
@@ -270,14 +274,24 @@ about 556 MB memory.</p>
   <tr><td><code>GET /health</code></td><td>Liveness</td><td>none</td><td></td></tr>
   <tr><td><code>GET /search</code></td><td>Ranked passages; optional <code>document_id</code></td><td>30 per minute</td><td>404, 422, 429, 503</td></tr>
   <tr><td><code>POST /ask</code></td><td>Cited answer or refusal; optional <code>document_id</code></td><td>10 per minute</td><td>404, 422, 429, 502, 503</td></tr>
-  <tr><td><code>POST /documents</code></td><td>Upload, returns <code>document_id</code></td><td>5 per hour</td><td>413, 415, 422, 429, 503</td></tr>
+  <tr><td><code>POST /documents</code></td><td>Upload, returns <code>document_id</code> at once; read in the background</td><td>5 per hour</td><td>413, 415, 422, 429, 503</td></tr>
+  <tr><td><code>GET /documents/{id}</code></td><td>Waiting, reading (with progress), ready (with overview) or failed (with a reason)</td><td>none</td><td>404, 422, 503</td></tr>
+  <tr><td><code>GET /documents/{id}/file</code></td><td>The original file</td><td>30 per hour</td><td>404, 422, 429, 503</td></tr>
+  <tr><td><code>GET /documents/{id}/images/{n}</code></td><td>JPEG preview of an uploaded image</td><td>none</td><td>404, 422, 503</td></tr>
   <tr><td><code>DELETE /documents/{id}</code></td><td>Delete an upload</td><td>none</td><td>404, 503</td></tr>
 </table>
-<p>An upload is read with a byte count (10 MB), checked by extension and content, parsed
-(300 PDF pages; DOCX expansion capped), chunked (150 chunks), embedded and stored in the
-<code>documents</code> and <code>chunks</code> tables. A search loads that document's rows and
+<p>An upload is received with a byte count (50 MB) and checked by extension, and the request
+ends there. A background thread takes one file at a time: it checks the content, parses it
+(1,000 PDF pages; DOCX expansion capped), chunks it (3,000 chunks), embeds it and stores it in the
+<code>documents</code>, <code>chunks</code>, <code>images</code> and <code>files</code> tables; the page polls for progress.
+A search loads that document's rows, keeps the last four documents in memory for an hour, and
 runs the same hybrid search as the FastAPI docs. Uploads are deleted after 7 days without use,
-with at most 500 kept.</p>
+or earlier when there are more than 500 or they pass 600 MB together.</p>
+<p>Images (inside PDF or DOCX, or uploaded as PNG, JPG or WEBP) are each described once by the
+model; the description becomes a chunk tagged <code>page N, image M</code>, searched and cited like
+any text, and the source card shows the preview. Limits: 20 images per document, tiny ones
+skipped, repeats described once, 25 megapixels, five calls at a time with a 60 second deadline.
+Image content and descriptions are untrusted data.</p>
 <p>In place: retrieved text fenced as untrusted data, citation validation, per-client rate limits
 (in memory, per instance), unguessable document IDs, parameterised SQL, secrets only in the
 environment, CORS allow-list. Still to do: a least-privilege database role, a connection pool,
@@ -296,7 +310,9 @@ a document ID can read that document.</p>
   <tr><td>Model timeout / rate limit / 5xx</td><td>Retried twice with increasing delay, then <code>LLMError</code></td><td><code>OpenRouterClient</code></td></tr>
   <tr><td>Bad key / bad request</td><td><code>LLMError</code> at once, no key in the message</td><td><code>OpenRouterClient</code></td></tr>
   <tr><td>Weak evidence / bad citations</td><td>Refusal (<code>found=False</code>)</td><td><code>answer.ask</code></td></tr>
-  <tr><td>Bad, oversized or empty upload</td><td>413, 415 or 422 with a reason</td><td><code>parsing</code>, <code>uploads</code></td></tr>
+  <tr><td>Oversized file or wrong type</td><td>413 or 415 with a reason, at once</td><td><code>parsing</code>, <code>api</code></td></tr>
+  <tr><td>Upload that cannot be read (damaged, empty, too long)</td><td>Status <code>failed</code> with a reason</td><td><code>parsing</code>, <code>uploads</code></td></tr>
+  <tr><td>Image description fails or no model</td><td>The text is stored and <code>images_skipped</code> reports the rest; an image-only file fails with a reason</td><td><code>images</code>, <code>uploads</code></td></tr>
   <tr><td>Database unreachable or not configured</td><td>Uploads answer 503; the FastAPI docs keep working</td><td><code>document_store</code>, <code>api</code></td></tr>
   <tr><td>Damaged or foreign index archive</td><td>Refused; active index untouched</td><td><code>install_archive</code></td></tr>
 </table>
@@ -330,7 +346,7 @@ a document ID can read that document.</p>
   <tr><td>D2</td><td>React web app</td><td class="done">Done</td></tr>
   <tr><td>D1b</td><td>Document uploads</td><td class="done">Done</td></tr>
   <tr><td>D1d</td><td>Overview on upload and multi-turn chat</td><td class="done">Done</td></tr>
-  <tr><td>D1c</td><td>Images</td><td class="todo">Planned</td></tr>
+  <tr><td>D1c</td><td>Images</td><td class="done">Done</td></tr>
   <tr><td>D3</td><td>Cloud Run and Cloudflare Pages deployment</td><td class="todo">Waiting on billing</td></tr>
   <tr><td>D4</td><td>Final README with live link and measurements</td><td class="todo">Planned</td></tr>
 </table>

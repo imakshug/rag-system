@@ -213,7 +213,9 @@ packaging==26.4
 pandas==3.1.2
     # via streamlit
 pillow==13.0.0
-    # via streamlit
+    # via
+    #   rag-system
+    #   streamlit
 propcache==0.5.4
     # via
     #   aiohttp

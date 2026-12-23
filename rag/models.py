@@ -21,6 +21,7 @@ class Chunk(BaseModel):
     source: str = Field(description="Path relative to the data folder, with '/' separators")
     heading: str = Field(description="Heading path such as 'Request Files > Import File'")
     position: int = Field(ge=0, description="Order of the chunk within its document")
+    image: int | None = Field(default=None, ge=1, description="Uploaded image it describes")
 
     @field_validator("id")
     @classmethod

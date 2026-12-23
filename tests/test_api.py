@@ -87,6 +87,7 @@ def test_search_returns_ranked_chunks_with_configured_mode() -> None:
             "text": CHUNK.text,
             "score": 0.75,
             "method": "rerank",
+            "image": None,
         }
     ]
     assert retriever.calls == [("path params", 3, "hybrid", True)]
@@ -110,6 +111,7 @@ def test_ask_returns_numbered_answer_with_citations(client: TestClient) -> None:
             "source": CHUNK.source,
             "heading": CHUNK.heading,
             "text": CHUNK.text,
+            "image": None,
         }
     ]
     assert body["tokens"] == 15

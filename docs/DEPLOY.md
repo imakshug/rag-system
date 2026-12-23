@@ -60,7 +60,11 @@ Full reasoning: [PLAN.md, Deployment and uploads](PLAN.md#deployment-and-uploads
 | Hosting decision (council) | Done 2026-12-21 | PLAN.md |
 | D1: FastAPI service (`api/`), Dockerfile, image CI | Done | Commits `15245f4`, `d17d438`; Image workflow passed; `/health` answered about 14 s after container start in CI |
 | D1 fixes: rate limit on the proxy-added last X-Forwarded-For entry, reranker warm-up at start-up, `/search` limit of 30/min, `Retry-After` header | Done | `15245f4`, `d17d438` |
-| D1d: overview on upload and multi-turn chat (`rag/overview.py`, `rag/chat.py`, chat UI) | Done 2026-12-23, not committed | 373 Python tests (4 skipped: 3 Postgres tests need `TEST_DATABASE_URL`, 1 symlink) and 16 web tests pass; one local end-to-end run against Neon `dev` (upload with overview 18 s; answer, follow-up and refusal 8 to 14 s each; test document deleted). Not checked in a browser; not measured on Cloud Run |
+| D1d: overview on upload and multi-turn chat (`rag/overview.py`, `rag/chat.py`, chat UI) | Done 2026-12-23, `c4930b2`; CI, Web and Image passed | 373 Python tests (4 skipped: 3 Postgres tests need `TEST_DATABASE_URL`, 1 symlink) and 16 web tests pass; one local end-to-end run against Neon `dev` (upload with overview 18 s; answer, follow-up and refusal 8 to 14 s each; test document deleted). Not checked in a browser; not measured on Cloud Run |
+| Web page redesigned as a chat (sidebar, drop zone, animations), no FastAPI sample in the UI, "Delete document" removes the stored file | Done 2026-12-23, `c4930b2` | 16 web tests; live upload, question, follow-up and delete through the API. Not reviewed in a browser by Claude |
+| Fixes: NUL characters in PDF text; follow-ups could outlast the page's wait (rewrite now has a 30 s timeout, page waits 300 s) | Done 2026-12-23 | 371 Python tests (4 skipped), 16 web tests; PDF case simulated, not reproduced with a real file |
+| D1c: image support (`rag/images.py`, `images` table, previews in source cards) | Done 2026-12-23 | 391 Python tests (5 skipped, including 4 Postgres tests that need `TEST_DATABASE_URL`) and 17 web tests pass; one real run against Neon `dev` with a PNG (upload 12.7 s) and a two-page PDF (16.9 s), both cited with preview, then deleted. Not measured on Cloud Run or with 20 images |
+| Full books: 50 MB, 1,000 pages and 3,000 sections; background reading with progress (`rag/reading.py`); original file kept and viewable; recent documents cached in memory | Done 2026-12-23 | 404 Python tests (7 skipped; the 6 Postgres ones pass against Neon `dev`) and 21 web tests. See PLAN.md, "Background reading". **Not ready for Cloud Run**: see "Before deploying background reading" |
 | D2: React frontend (`web/`), Web CI | Done | `e7b4d2a`; Web, Image and CI passed; local end-to-end test with one real answer (11 s, $0.0002) |
 | Google Cloud project created | Done | `rag-demo-518606` |
 | Google Cloud CLI installed and signed in, project set | Done | `gcloud config list` |
@@ -78,19 +82,17 @@ Full reasoning: [PLAN.md, Deployment and uploads](PLAN.md#deployment-and-uploads
 
 1. **User:** items 1 to 3 of "Your to-do list" above.
 2. D1b uploads: done 2026-12-23.
-3. **Product direction (2026-12-23):** a general "chat with your documents" assistant. The FastAPI docs remain the built-in sample and the evaluated corpus. D1d and D1c run one after the other, not in parallel: both change `rag/uploads.py` and the web UI.
-   - **D1d: done 2026-12-23 (not committed yet).**
+3. **Product direction (2026-12-23):** a general "chat with your documents" assistant. The FastAPI docs remain the evaluated corpus and the API's default without a `document_id`; the web page no longer shows them. D1d and D1c run one after the other, not in parallel: both change `rag/uploads.py` and the web UI.
+   - **D1d: done 2026-12-23 (`c4930b2`).**
      - Upload returns an overview (what the document is, topics, summary, 3 to 4 suggested questions), cited against a sample of up to 10 passages and stored in `documents.overview`. It is `null` when there is no key, the call fails or the citations don't check out.
      - `POST /ask` accepts `history`: at most 4 turns of `{question, answer}` (1,000 and 2,000 characters). A follow-up is rewritten to a standalone question before search, which costs one extra model call.
      - Uploaded documents get their own prompt and refusal wording; the FastAPI prompt is unchanged, so the evaluation numbers still apply.
      - The column is added by `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` on first database use, so `production` needs no manual migration.
-4. **Claude, after D1d: D1c image support, in a separate agent (approved 2026-12-23).**
-   - Images inside PDF/DOCX, plus PNG/JPG/WEBP uploads, are each sent once at upload to the model through `rag/llm.py`, which returns a description plus any readable text.
-   - Each description is stored as a chunk tagged "page N, image M", so the existing hybrid search, reranker and citation check apply.
-   - A preview of each image, under about 100 KB, is stored in Postgres; the cited source card shows it.
-   - Limits: at most 20 images per document, tiny images skipped, duplicates described once. About $0.0001 per image.
-   - Tests use a fake model. Docs updates are included.
-5. **Claude, after uploads land:** update `docs/architecture.html`, `CLAUDE.md` and `README.md` to the API + React + Docker + uploads + Cloud Run/GHCR/Pages/Neon state (approved 2026-12-23).
+4. **D1c image support: done 2026-12-23.**
+   - Images inside PDF/DOCX, plus PNG/JPG/WEBP uploads, are each described once at upload by the model through `rag/llm.py` (`rag/images.py`). The description is a chunk tagged "page N, image M" ("image M" for DOCX and image files).
+   - Previews (JPEG, at most 60 KB) are in a new `images` table, served by `GET /documents/{id}/images/{n}` and shown in the source card. The table and the `chunks.image` column are added on first database use, so `production` needs no manual migration.
+   - Limits: 20 images per document, tiny images skipped, duplicates described once, 25 megapixels. Image calls: 5 in parallel, 20 s each, 60 s in total.
+5. Docs (`docs/architecture.html`, `CLAUDE.md`, `README.md`): updated 2026-12-23. `CLAUDE.md` is git-ignored, so it stays local. Launch gaps are tracked in [CHECKLIST.md](CHECKLIST.md).
 6. **Once billing is active:** follow "Deploy runbook" below (setup script, secrets, repo variables, Deploy workflow, measurements).
 7. Deploy `web/` to Cloudflare Pages after the Cloud Run URL exists (see "Cloudflare Pages"), then add the Pages URL to `ALLOWED_ORIGINS` and redeploy.
 8. D4: README update (live link, measurements).
@@ -152,7 +154,19 @@ Connect the repo only after the Cloud Run URL exists: `VITE_API_URL` is baked in
 
 No Pages workflow: Cloudflare's Git integration builds every push and gives each pull request a preview. More detail in `web/README.md`.
 
+## Before deploying background reading
+
+Works locally. Two Cloud Run limits have to be solved first; nothing is chosen yet:
+
+1. **CPU after the response.** `--cpu-throttling` leaves almost no CPU once `POST /documents` has answered, so reading would stall. Options: Cloud Tasks calling the API to do the reading inside a request, or always-allocated CPU (leaves the free tier sooner). Check the cost before choosing.
+2. **Request size.** Cloud Run refuses HTTP/1 requests over 32 MiB, and uvicorn only speaks HTTP/1. Either cap uploads at 30 MB in production or upload straight to object storage. Responses over 32 MiB (opening a large original) need streaming.
+
+Reading speed on 1 vCPU was measured at 0.75 s per section elsewhere: a 300-page book would take about 7 minutes, a 1,000-page one about 25.
+
 ## Known limitations and open items
+
+- Reading jobs are held in memory: a restart loses the ones in progress and the page asks for the file again. Finished documents are in Postgres.
+- Uploads together are capped at 600 MB of Neon's 1 GB; a few large books evict the least recently used ones before 7 days.
 
 - The API's rate limits are held in memory per instance. That's fine at `max-instances=1`; they'd need a shared store before scaling out.
 - Start-up loads the models and warms the reranker: 73.8 s locally, about 14 s in GitHub CI. The Cloud Run cold start is not measured yet.

@@ -6,6 +6,7 @@ import zipfile
 import docx
 import pytest
 
+from rag import parsing
 from rag.parsing import (
     MAX_DOCX_UNCOMPRESSED_BYTES,
     MAX_PDF_PAGES,
@@ -119,7 +120,7 @@ def test_docx_zip_bomb_is_rejected() -> None:
 
 
 def test_file_size_limit() -> None:
-    with pytest.raises(FileTooLargeError, match="10 MB"):
+    with pytest.raises(FileTooLargeError, match="50 MB"):
         parse_upload("big.txt", b"a" * (MAX_UPLOAD_BYTES + 1))
 
 
@@ -128,8 +129,8 @@ def test_pdf_page_limit() -> None:
         parse_upload("long.pdf", make_pdf(["p"] * (MAX_PDF_PAGES + 1)))
 
 
-def test_pdf_without_text_needs_ocr() -> None:
-    with pytest.raises(UploadError, match="OCR"):
+def test_pdf_without_text_or_images_is_rejected() -> None:
+    with pytest.raises(UploadError, match="No text or usable images"):
         parse_upload("scan.pdf", make_pdf([""]))
 
 
@@ -143,3 +144,8 @@ def test_damaged_pdf_is_422() -> None:
 def test_empty_text_is_rejected(data: bytes) -> None:
     with pytest.raises(UploadError, match="No text"):
         parse_upload("empty.txt", data)
+
+
+def test_nul_characters_from_a_pdf_are_removed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(parsing, "_parse_pdf", lambda _data: parsing.ParsedDocument("a\x00b", 1))
+    assert parsing.parse_upload("x.pdf", b"%PDF-").text == "ab"

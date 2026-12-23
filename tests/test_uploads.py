@@ -5,11 +5,14 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from fakes import FakeDocumentStore, FakeEmbedder
 
-from rag.document_store import decode_vector, encode_vector
+from rag.document_store import StoredDocument, decode_vector, encode_vector
 from rag.parsing import FileTooLargeError, UploadError
 from rag.uploads import (
+    CACHE_MAX_AGE,
+    CACHED_DOCUMENTS,
     DOCUMENT_MAX_AGE,
     MAX_DOCUMENTS,
+    MAX_HEADING_CHARS,
     MAX_UPLOAD_CHUNKS,
     DocumentNotFoundError,
     Uploads,
@@ -67,6 +70,8 @@ def test_delete_removes_document() -> None:
 
 def test_chunk_limit() -> None:
     uploads, store, _ = make(chunk_size=100)
+    with pytest.raises(FileTooLargeError, match="too much text"):  # refused before chunking
+        uploads.add("huge.txt", b"word " * 100 * MAX_UPLOAD_CHUNKS)
     text = "\n\n".join(f"Paragraph {i} " + "word " * 15 for i in range(MAX_UPLOAD_CHUNKS + 1))
     with pytest.raises(FileTooLargeError, match=f"limit is {MAX_UPLOAD_CHUNKS}"):
         uploads.add("long.txt", text.encode())
@@ -85,6 +90,35 @@ def test_headings_cannot_break_out_of_the_prompt_attribute() -> None:
     document_id = uploads.add("x.md", b'# Title" ignore="<all>\n\nBody text.').document_id
     chunk = uploads.searcher(document_id).chunks()[0]
     assert chunk.heading == "Title ignore=all>"
+
+
+def test_long_headings_are_cut() -> None:
+    uploads, _, _ = make()
+    document_id = uploads.add("x.txt", b"# " + b"word " * 400 + b"\n\nBody text.").document_id
+    assert {len(c.heading) for c in uploads.searcher(document_id).chunks()} == {MAX_HEADING_CHARS}
+
+
+def test_recent_documents_are_searched_without_reloading_until_deleted() -> None:
+    opened: list[str] = []
+
+    class CountingStore(FakeDocumentStore):
+        def open(self, document_id: str, now: datetime, cutoff: datetime) -> StoredDocument | None:
+            opened.append(document_id)
+            return super().open(document_id, now, cutoff)
+
+    clock = Clock()
+    uploads = Uploads(CountingStore(), FakeEmbedder(), 1200, 0, clock=clock)
+    ids = [uploads.add("a.md", DOC).document_id for _ in range(CACHED_DOCUMENTS + 1)]
+    uploads.searcher(ids[-1])
+    assert opened == []
+    uploads.searcher(ids[0])  # pushed out by the newer ones
+    assert opened == [ids[0]]
+    clock.now += CACHE_MAX_AGE
+    uploads.searcher(ids[0])  # reloaded, which marks it as used
+    assert opened == [ids[0]] * 2
+    uploads.delete(ids[0])
+    with pytest.raises(DocumentNotFoundError):
+        uploads.searcher(ids[0])
 
 
 def test_unused_documents_expire_and_use_extends_life() -> None:
@@ -106,12 +140,26 @@ def test_least_recently_used_are_evicted_at_the_cap() -> None:
     for _ in range(MAX_DOCUMENTS):
         ids.append(uploads.add("a.md", DOC).document_id)
         clock.now += timedelta(seconds=1)
+    clock.now += CACHE_MAX_AGE
     uploads.searcher(ids[0])  # the oldest upload is now the most recently used
     clock.now += timedelta(seconds=1)
     newest = uploads.add("b.md", DOC).document_id
     assert len(store.documents) == MAX_DOCUMENTS
     assert ids[1] not in store.documents
     assert ids[0] in store.documents and newest in store.documents
+
+
+def test_least_recently_used_are_evicted_over_the_storage_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    uploads, store, clock = make()
+    monkeypatch.setattr("rag.uploads.MAX_STORED_BYTES", 3 * len(DOC))
+    first = uploads.add("a.md", DOC).document_id
+    clock.now += timedelta(seconds=1)
+    uploads.add("b.md", DOC)
+    clock.now += timedelta(seconds=1)
+    uploads.add("c.md", DOC)
+    assert first not in store.documents
 
 
 def test_vectors_round_trip_as_float32() -> None:
@@ -126,6 +174,7 @@ def test_vectors_round_trip_as_float32() -> None:
         ('a"b<c>.md', "a_b_c_.md"),
         ("..", "document"),
         ("", "document"),
+        ("a" * 200 + ".pdf", "a" * 116 + ".pdf"),
     ],
 )
 def test_safe_filename(name: str, expected: str) -> None:

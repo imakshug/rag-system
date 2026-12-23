@@ -4,7 +4,7 @@ import json
 import re
 
 import pytest
-from fakes import FakeDocumentStore, FakeEmbedder
+from fakes import FakeDocumentStore, FakeEmbedder, upload
 from fastapi.testclient import TestClient
 from test_api import CHUNK, FakeRetriever
 
@@ -77,6 +77,13 @@ def test_no_history_means_no_rewrite_and_the_corpus_prompt_is_unchanged() -> Non
     assert [system for system, _ in llm.prompts] == [SYSTEM_PROMPT]
 
 
+def test_the_rewrite_can_use_its_own_shorter_timeout_client() -> None:
+    quick, llm = ScriptedLLM("standalone"), ScriptedLLM(f"Yes [{CHUNK.id}].")
+    ask("and?", FakeRetriever(), llm, history=[TURN], rewrite_llm=quick)
+    assert [system for system, _ in quick.prompts] == [REWRITE_PROMPT]
+    assert [system for system, _ in llm.prompts] == [SYSTEM_PROMPT]
+
+
 def test_document_wording() -> None:
     llm = ScriptedLLM(INSUFFICIENT)
     answer = ask("q", FakeRetriever(), llm, document=True)
@@ -135,10 +142,8 @@ def test_upload_returns_and_stores_the_overview_but_never_depends_on_it(
     with TestClient(
         create_app(settings, lambda _s: Services(FakeRetriever(), llm, uploads))
     ) as client:
-        response = client.post("/documents", files={"file": ("recipes.md", DOC)})
-    assert response.status_code == 200
-    document_id = response.json()["document_id"]
-    overview = response.json()["overview"]
+        body = upload(client, "recipes.md", DOC)
+    document_id, overview = body["document_id"], body["overview"]
     if not has_overview:
         assert overview is None and store.overviews[document_id] is None
         return

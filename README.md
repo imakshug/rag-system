@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/imakshug/rag-system/actions/workflows/ci.yml/badge.svg)](https://github.com/imakshug/rag-system/actions/workflows/ci.yml)
 
-Upload a document (PDF, DOCX, TXT or Markdown) and ask questions about it. Answers cite the passages they come from, or say the document does not cover the question. The FastAPI documentation is built in as the sample corpus, and retrieval quality is measured on it with Recall@5 and MRR.
+Upload a document (PDF, DOCX, TXT or Markdown) or an image (PNG, JPG or WEBP) and ask questions about it. Answers cite the passages they come from, or say the document does not cover the question. Retrieval quality is measured with Recall@5 and MRR on a fixed corpus, the FastAPI documentation.
 
 ## Architecture
 
@@ -17,7 +17,7 @@ flowchart TB
     V --> O[Cited answer or refusal]
 ```
 
-Embedding and reranking run locally. Only answer generation calls a hosted model, and every citation is checked against the chunks that were actually retrieved.
+Embedding and reranking run locally. A hosted model writes the answers, the overview and, at upload, a description of each image, and every citation is checked against the chunks that were actually retrieved.
 
 ## Status
 
@@ -27,7 +27,7 @@ Embedding and reranking run locally. Only answer generation calls a hosted model
 | REST API, Docker image, React web app | Done |
 | Uploading your own document | Done, not yet measured on Cloud Run |
 | Automatic overview on upload, multi-turn chat | Done, quality not yet measured |
-| Images in documents and image uploads | Planned |
+| Images in documents and image uploads | Done, description quality not measured |
 | Public deployment (Cloud Run, Cloudflare Pages) | Waiting on Google Cloud billing |
 
 See the [plan](docs/PLAN.md), the [deployment handover](docs/DEPLOY.md) and the [architecture and flow guide](docs/architecture.html).
@@ -148,10 +148,15 @@ Uploads need `DATABASE_URL` in `.env` (any Postgres, for example Neon's free pla
 | `GET /health` | Liveness | none |
 | `GET /search?q=&k=&document_id=` | Ranked passages | 30 per minute |
 | `POST /ask` `{question, document_id?, history?}` | Cited answer or refusal | 10 per minute |
-| `POST /documents` (form field `file`) | Upload, returns `document_id` | 5 per hour |
+| `POST /documents` (form field `file`) | Upload, returns `document_id` at once (202); the file is read in the background | 5 per hour |
+| `GET /documents/{document_id}` | `status` (`waiting`, `reading`, `ready`, `failed`), progress, and the overview once ready | none |
+| `GET /documents/{document_id}/file` | The original file | 30 per hour |
+| `GET /documents/{document_id}/images/{number}` | JPEG preview of an uploaded image | none |
 | `DELETE /documents/{document_id}` | Delete an upload | none |
 
-An upload also returns an overview (what the document is, topics, summary, suggested questions, with citations), or `null` if the model is unavailable. `history` is up to 4 earlier `{question, answer}` turns, used to rewrite a follow-up into a standalone question. The web app always chats with an uploaded document; without `document_id`, `/search` and `/ask` use the FastAPI docs. Uploads are limited to 10 MB, 300 PDF pages and 150 chunks (about 40 pages of text), are deleted after 7 days without use, and are reachable by anyone who has their unguessable ID. There are no accounts, so do not upload confidential files.
+A document that is ready has an overview (what the document is, topics, summary, suggested questions, with citations), or `null` if the model is unavailable. `history` is up to 4 earlier `{question, answer}` turns, used to rewrite a follow-up into a standalone question. The web app always chats with an uploaded document; without `document_id`, `/search` and `/ask` use the FastAPI docs. Uploads are limited to 50 MB, 1,000 PDF pages and 3,000 chunks, and are read one at a time (about 3 chunks a second on a laptop CPU, so a 300-page book takes about 5 minutes). They are deleted after 7 days without use, or earlier, least recently used first, when all uploads together pass 600 MB, and are reachable by anyone who has their unguessable ID. There are no accounts, so do not upload confidential files.
+
+Images in PDFs and DOCX files, and PNG, JPG and WEBP uploads, are sent to the model once, at upload. Its description (with any readable text) is searched and cited like other text, tagged `page N, image M`; citations and search hits carry an `image` path to the preview. At most 20 images per document are read; tiny ones are skipped and repeats are described once. `images_skipped` counts images that could not be described: a document with text is still accepted, and a file that is only images fails with a reason.
 
 ## Checks
 
@@ -225,8 +230,8 @@ uv run streamlit run app.py                                   # run the page loc
 - Reranking adds 2-4 s per question on a laptop CPU; a full answer takes about 10 s.
 - Example code included from `docs_src/` is not in the corpus, so code-heavy questions are weaker.
 - Evaluation uses 50 questions written by the assistant, and the answer review was done by the assistant; small samples (15 held-out) move about 7 points per question.
-- Answer quality on uploaded documents is not measured; only the FastAPI docs are evaluated.
-- Scanned PDFs and images have no OCR, and DOCX tables and text boxes are skipped.
+- Answer quality on uploaded documents, images included, is not measured; only the FastAPI docs are evaluated.
+- Images and scanned pages are only as searchable as the model's description of them (no separate OCR, first 20 images only). Vector drawings in PDFs, and DOCX headers, tables and text boxes, are skipped.
 - Rate limits are held in memory per server instance.
 - The session question limit does not stop many sessions; the OpenRouter key's spending limit is the real cap.
 

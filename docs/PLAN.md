@@ -1,6 +1,6 @@
 # Implementation plan
 
-Document assistant (RAG): upload any document (PDF, DOCX, TXT, MD, and images from D1c), get an automatic overview of what it is about, then chat with it. Every answer is cited, and it says so when the document does not cover the question. The FastAPI documentation is the built-in sample document and the evaluated corpus (Phases 1 to 11): the retrieval numbers below come from it.
+Document assistant (RAG): upload any document (PDF, DOCX, TXT, MD, and images from D1c), get an automatic overview of what it is about, then chat with it. Every answer is cited, and it says so when the document does not cover the question. The FastAPI documentation is the evaluated corpus (Phases 1 to 11): the retrieval numbers below come from it. The web page works only on uploaded documents.
 
 Product direction changed on 2026-12-23 from "FastAPI docs Q&A" to this. Order of the remaining work: D1b uploads, D1d overview and chat, D1c images, D3 deploy, D4 README. Live status and to-dos: [DEPLOY.md](DEPLOY.md).
 
@@ -27,8 +27,8 @@ Build one phase at a time. After each phase: review the code, fix Critical and H
 | — | Streamlit interface, README, final deployment | — | Interface, README and audit done ([audit](audit.md)); deployment pending |
 | D1 | FastAPI service, Dockerfile, CI image build | — | Done (`15245f4`, `d17d438`); live status in [DEPLOY.md](DEPLOY.md) |
 | D1b | Document uploads: ask questions about your own file | — | Done 2026-12-23; Postgres on Neon ([details](#deployment-and-uploads)) |
-| D1d | Document assistant: automatic overview on upload (what it is, topics, summary, suggested questions, cited) and multi-turn chat (client-held history, follow-ups rewritten to standalone questions); FastAPI docs become the built-in sample | — | Done 2026-12-23 ([details](DEPLOY.md#next-actions)) |
-| D1c | Image support: images in PDF/DOCX and image uploads described by the model (`openai/gpt-6-luna` accepts images), indexed as chunks, previews shown in citations | — | Approved 2026-12-23; starts after D1b is committed ([details](DEPLOY.md#next-actions)) |
+| D1d | Document assistant: automatic overview on upload (what it is, topics, summary, suggested questions, cited) and multi-turn chat (client-held history, follow-ups rewritten to standalone questions); chat-style web page | — | Done 2026-12-23 ([details](DEPLOY.md#next-actions)) |
+| D1c | Image support: images in PDF/DOCX and image uploads described by the model (`openai/gpt-6-luna`), indexed as chunks, previews shown in citations | — | Done 2026-12-23; quality on images not measured ([details](DEPLOY.md#next-actions)) |
 | D2 | React frontend (Vite, TypeScript) on Cloudflare Pages | — | Frontend done (`e7b4d2a`); Pages deploy waits for D3 |
 | D3 | Cloud Run deployment; measure cold start, p50/p95, memory | — | Blocked: Google Cloud billing under verification |
 | D4 | README: architecture diagram, live link, results | — | Planned |
@@ -408,9 +408,27 @@ uv run python -m evals.answers --mode hybrid --rerank        # real model calls
 
 Hosting decision (engineering council, 2026-12-21): FastAPI in Docker on Google Cloud Run (scale to zero, `--memory 2Gi --max-instances 1 --concurrency 4 --cpu-boost`, models and index baked into the image), React frontend on Cloudflare Pages. Kill criteria within 30 days: p95 time to first answer over 20 s, any charge above $0, or an out-of-memory kill.
 
+D1c added image uploads (PNG, JPG, WEBP) and images inside PDF and DOCX: the model describes each at upload, the description is indexed as text, and a JPEG preview of at most 60 KB goes to the `images` table. Image bytes are sent to OpenRouter; the frontend says so.
+
+Background reading (2026-12-23): full books need minutes of embedding, more than one request should hold.
+
+- Limits: 50 MB, 1,000 PDF pages, 3,000 sections per file; all uploads together 600 MB, least recently used evicted first.
+- `POST /documents` answers 202 at once; one background thread reads files in turn (at most 5 unfinished) and reports sections done. The page polls every second at first, then every 4 seconds, survives a reload and can cancel.
+- Jobs are in memory rather than Postgres or Redis: one instance, and a lost job only means uploading again. Finished documents are found in Postgres after a restart.
+- The original file is stored in a `files` table and opened with `GET /documents/{id}/file`: PDF, text and images show in the browser, DOCX downloads.
+- The 4 most recently used documents stay in memory for an hour, so a question does not reload a whole book from the database.
+- Measured on the development laptop (8 threads, Neon us-east1 from India): see the table.
+
+| Test PDF (generated) | Sections | Upload answered in | Ready after | Search |
+|---|---|---|---|---|
+| 300 pages, 0.6 MB | 600 | 0.17 s | 4 min 38 s | 10 to 13 s before the in-memory copy, 5 s after |
+| 1,000 pages, 45 MB | 2,000 | 0.86 s | 19 min | 5 to 6 s |
+
+About 5 s of a search is reranking 20 passages on the CPU.
+
 D1b, document uploads:
 
-- `POST /documents` accepts PDF, DOCX, TXT or MD; at most 10 MB and about 300 pages; per-IP upload limit. Text goes through the existing chunker and embedder.
+- `POST /documents` accepts PDF, DOCX, TXT or MD; per-IP upload limit; size limits raised on 2026-12-23, see "Background reading". Text goes through the existing chunker and embedder.
 - `/ask` and `/search` take an optional `document_id`; without it they use the FastAPI docs. Same hybrid search, reranking, citation check and refusal.
 - The FastAPI docs stay the default and the only evaluated corpus; answer quality on uploads is not measured.
 - Uploaded text is sent to OpenRouter as context; the frontend must say so.

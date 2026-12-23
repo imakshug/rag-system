@@ -91,6 +91,7 @@ def ask(
     rerank: bool = False,
     history: Sequence[Turn] = (),
     document: bool = False,
+    rewrite_llm: LLM | None = None,
 ) -> Answer:
     """Retrieve evidence, ask the model, and return a validated answer or a refusal.
 
@@ -105,7 +106,7 @@ def ask(
     )
     calls: list[Completion] = []
     if history and question.strip():
-        question, rewrite = standalone_question(question, history, llm)
+        question, rewrite = standalone_question(question, history, rewrite_llm or llm)
         calls.append(rewrite)
     results = retriever.search(question, k=k, mode=mode, rerank=rerank)
 

@@ -150,3 +150,12 @@ def test_truncated_response_is_retried_then_reported() -> None:
     client = OpenRouterClient(credentials, 1.0, post=post, sleep=lambda _s: None)
     with pytest.raises(LLMError, match="3 attempts"):
         client.complete("system", "user")
+
+
+def test_describe_image_sends_a_data_url() -> None:
+    post = FakePost((200, ok_body("A cat.")))
+
+    assert client(post).describe_image("system", b"\xff\xd8jpeg").text == "A cat."
+
+    part = post.calls[0]["body"]["messages"][1]["content"][0]  # type: ignore[index]
+    assert part["image_url"]["url"].startswith("data:image/jpeg;base64,/9hq")

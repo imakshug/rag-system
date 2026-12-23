@@ -27,14 +27,14 @@ Checked 2026-12-23 against the working tree. "Claude" means it can be done in co
 | README | Yes |
 | Favicon | `web/public/favicon.svg` |
 | Web dependency audit | `npm audit`: 0 findings |
-| Delete user data | "Delete document" removes the file and its chunks |
+| Delete user data | "Delete document" removes the original file, its chunks, image previews and the copy in memory |
 
 ## Partly
 
 | Item | Gap |
 |---|---|
 | CD | Workflow written, never run (billing) |
-| Python dependency audit | `pip-audit`: advisories on chromadb 1.5.9, orjson 3.13.0, pillow 13.0.0; all are the newest releases, so no fix to install yet. Chroma runs embedded, not as a server; pillow comes only from the Streamlit page. Not in CI |
+| Python dependency audit | `pip-audit`: advisories on chromadb 1.5.9, orjson 3.13.0, pillow 13.0.0; all are the newest releases, so no fix to install yet. Chroma runs embedded, not as a server; pillow now decodes uploaded images (limited to PNG, JPEG, WEBP, GIF and BMP, with a pixel cap), so re-check its advisories before going public. Not in CI |
 | Evals | FastAPI corpus only; uploads not measured |
 | Prompt injection | Unit tests for fencing; no live attack test |
 | Logging | Server logs only |
@@ -43,16 +43,26 @@ Checked 2026-12-23 against the working tree. "Claude" means it can be done in co
 | Performance monitoring | `scripts/measure.py`, run by hand |
 | Database backup and restore | Neon keeps history; restore never tested |
 | Staging | Neon `dev` branch; no staging deployment |
-| Caching | Models cached in memory only |
+| Caching | Models, and the 4 most recently used documents for an hour, in memory; answers are not cached |
 
 ## Missing
 
 Alerting, error tracking, uptime monitoring, analytics, sitemap, robots.txt, structured data, OG image.
 
+## Queue
+
+Agreed 2026-12-23, in this order. Each step is its own change.
+
+1. Page numbers on PDF sources.
+2. Can be done now, no accounts needed: 404 page, robots.txt, sitemap, structured data and OG image (the absolute URLs wait for the live address); `npm audit` and `pip-audit` in CI; accessibility audit; live prompt-injection test; request logs with timing per step.
+3. Test set for uploaded documents.
+4. Restore test on a Neon branch.
+5. After the first deploy (blocked by billing): run the deploy workflow, staging, uptime monitoring, alerting, error tracking, performance monitoring, analytics. The monitoring tools need an account, so the choice is yours.
+
 ## Not needed here
 
-No accounts, email or cookies: endpoint auth (public demo by design), password reset, email verification, SPF/DKIM/DMARC, cookie consent. Few images: image optimisation.
+No accounts, email or cookies: endpoint auth (public demo by design), password reset, email verification, SPF/DKIM/DMARC, cookie consent. Image optimisation (the only images are upload previews, already resized).
 
 ## NVIDIA example comparison
 
-[NVIDIA RAG examples](https://docs.nvidia.com/ai-workbench/quickstart/example-rag): hybrid RAG is what this project does (load, split, embed, store; then retrieve, prompt, model, answer). Multimodal is the planned image phase. Agentic RAG is out of scope (no agent framework). NIM is NVIDIA-specific. That page says AI Workbench retires on 2027-01-15.
+[NVIDIA RAG examples](https://docs.nvidia.com/ai-workbench/quickstart/example-rag): hybrid RAG is what this project does (load, split, embed, store; then retrieve, prompt, model, answer). Multimodal is covered by the image phase (D1c): images are described as text at upload. Agentic RAG is out of scope (no agent framework). NIM is NVIDIA-specific. That page says AI Workbench retires on 2027-01-15.

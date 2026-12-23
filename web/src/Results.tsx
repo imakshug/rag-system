@@ -1,8 +1,10 @@
 import type { ReactNode } from 'react'
+import { imageUrl } from './api'
 import type { AskResponse, Citation, SearchHit } from './api'
 
 // Model output is untrusted: it is split into React text nodes only, never parsed as HTML.
-// Handles what answers actually contain: [n] citation markers, `code` and ``` fences.
+// Handles what answers actually contain: [n] citation markers, **bold**, `code`, ``` fences,
+// lists and headings.
 // `prefix` keeps source anchors unique when several answers are on the page.
 function withCitations(text: string, known: Set<number>, key: string, prefix: string): ReactNode[] {
   return text.split(/(\[\d+\])/).map((part, i) => {
@@ -18,6 +20,47 @@ function withCitations(text: string, known: Set<number>, key: string, prefix: st
   })
 }
 
+function inline(text: string, known: Set<number>, key: string, prefix: string): ReactNode[] {
+  return text.split(/(`[^`\n]+`|\*\*(?=\S)[^\n]+?(?<=\S)\*\*)/).map((part, i) => {
+    const id = `${key}-${i}`
+    if (i % 2 === 0) return withCitations(part, known, id, prefix)
+    if (part.startsWith('`')) return <code key={id}>{part.slice(1, -1)}</code>
+    return <strong key={id}>{inline(part.slice(2, -2), known, id, prefix)}</strong>
+  })
+}
+
+type Block = { kind: 'p' | 'h' | 'ul' | 'ol'; start: number; items: string[] }
+
+const LIST_ITEM = /^\s*(?:[-*\u2022]|(\d+)[.)])\s+(.*)$/
+const HEADING = /^#{1,6}\s+(.*)$/
+
+function toBlocks(text: string): Block[] {
+  const blocks: Block[] = []
+  let gap = true // a blank line, or the start
+  for (const line of text.split('\n')) {
+    const last = blocks.at(-1)
+    const item = LIST_ITEM.exec(line)
+    const heading = HEADING.exec(line)
+    if (!line.trim()) {
+      gap = true
+      continue
+    }
+    if (item) {
+      const kind = item[1] ? 'ol' : 'ul'
+      if (last?.kind === kind) last.items.push(item[2])
+      else blocks.push({ kind, start: Number(item[1] ?? 1), items: [item[2]] })
+    } else if (heading) {
+      blocks.push({ kind: 'h', start: 1, items: [heading[1]] })
+    } else if (last && last.kind !== 'h' && (!gap || (last.kind !== 'p' && /^\s/.test(line)))) {
+      last.items[last.items.length - 1] += `\n${line.trim()}` // the same paragraph or item goes on
+    } else {
+      blocks.push({ kind: 'p', start: 1, items: [line] })
+    }
+    gap = false
+  }
+  return blocks
+}
+
 // PDFs have no headings, so a source is named by how it starts.
 const snippet = (text: string) => text.trim().split(/\s+/).slice(0, 7).join(' ')
 
@@ -28,6 +71,34 @@ const passage = (text: string) => text.replace(/^\{\*.*\*\}[ \t]*$/gm, '[code ex
 function openSource(id: string) {
   const el = document.getElementById(id)
   if (el instanceof HTMLDetailsElement) el.open = true
+}
+
+// A preview that cannot be loaded (document expired or deleted) is hidden, not shown broken.
+function Preview({ path, label }: { path: string; label: string }) {
+  return (
+    <img
+      className="preview"
+      src={imageUrl(path)}
+      alt={`Image from ${label}`}
+      loading="lazy"
+      onError={(e) => (e.currentTarget.hidden = true)}
+    />
+  )
+}
+
+// A picture is its own evidence; the description that was searched stays one click away.
+function Evidence({ text, image, label }: { text: string; image?: string | null; label: string }) {
+  const body = <pre className="passage">{passage(text)}</pre>
+  if (!image) return body
+  return (
+    <>
+      <Preview path={image} label={label} />
+      <details className="read-text">
+        <summary>What the AI read in this image</summary>
+        {body}
+      </details>
+    </>
+  )
 }
 
 type TextProps = { text: string; citations: Citation[]; prefix: string }
@@ -43,13 +114,25 @@ export function AnswerText({ text, citations, prefix }: TextProps) {
             <code>{block}</code>
           </pre>
         ) : (
-          <p key={i}>
-            {block
-              .split(/`([^`\n]+)`/)
-              .map((part, j) =>
-                j % 2 === 1 ? <code key={j}>{part}</code> : withCitations(part, known, `${i}-${j}`, prefix),
-              )}
-          </p>
+          toBlocks(block).map(({ kind, start, items }, j) => {
+            const key = `${i}-${j}`
+            if (kind === 'p') return <p key={key}>{inline(items[0], known, key, prefix)}</p>
+            if (kind === 'h') {
+              return (
+                <p key={key}>
+                  <strong>{inline(items[0], known, key, prefix)}</strong>
+                </p>
+              )
+            }
+            const List = kind
+            return (
+              <List key={key} start={kind === 'ol' ? start : undefined}>
+                {items.map((item, n) => (
+                  <li key={n}>{inline(item, known, `${key}-${n}`, prefix)}</li>
+                ))}
+              </List>
+            )
+          })
         ),
       )}
     </div>
@@ -72,7 +155,7 @@ export function Sources({ citations, prefix }: { citations: Citation[]; prefix: 
                 <span className="card-title">{c.heading || snippet(c.text)}</span>
                 <span className="path">{c.source}</span>
               </summary>
-              <pre className="passage">{passage(c.text)}</pre>
+              <Evidence text={c.text} image={c.image} label={`${c.source}, ${c.heading}`} />
             </details>
           </li>
         ))}
@@ -123,7 +206,7 @@ export function SearchResults({ hits }: { hits: SearchHit[] }) {
                 {/* Rank only: reranker scores are raw logits, not a 0-1 confidence. */}
                 <span className="path">{h.source}</span>
               </summary>
-              <pre className="passage">{passage(h.text)}</pre>
+              <Evidence text={h.text} image={h.image} label={`${h.source}, ${h.heading}`} />
             </details>
           </li>
         ))}

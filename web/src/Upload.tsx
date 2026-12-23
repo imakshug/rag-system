@@ -1,6 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { DragEvent } from 'react'
 import { MAX_UPLOAD_MB } from './api'
+import { useElapsed } from './useElapsed'
 import type { Upload } from './useUpload'
 
 export function DropZone({ upload }: { upload: Upload }) {
@@ -25,22 +26,86 @@ export function DropZone({ upload }: { upload: Upload }) {
       }}
     >
       <Icon name="upload" />
-      <strong>Drop a document here, or browse</strong>
-      <span className="small">PDF, DOCX, TXT or MD, up to {MAX_UPLOAD_MB} MB. Deleted after 7 days without use.</span>
+      <strong>Drop a document or image here, or browse</strong>
+      <span className="small">PDF, DOCX, TXT, MD, PNG, JPG or WEBP, up to {MAX_UPLOAD_MB} MB. Deleted after 7 days without use.</span>
     </button>
   )
 }
 
-export function UploadStatus({ upload }: { upload: Upload }) {
+type Step = { title: string; note: string; done?: number; total?: number }
+
+function currentStep(state: Upload['state']): Step {
+  const status = state.kind === 'reading' ? state.status : undefined
+  if (state.kind === 'uploading') return { title: 'Uploading your document', note: 'Keep this page open until the upload is done.' }
+  if (status?.status === 'waiting') return { title: 'Waiting for its turn', note: 'Another document is being read first.' }
+  if (!status?.total) return { title: 'Getting the text out', note: 'Pictures are described too, so you can ask about them.' }
+  const { done, total } = status
+  if (done < total) return { title: 'Reading your document', note: 'You can reload this page; reading goes on.', done, total }
+  return { title: 'Writing a summary', note: 'Almost there. Your document opens by itself.', done, total }
+}
+
+export function UploadProgress({ upload }: { upload: Upload }) {
+  const { state } = upload
+  const active = state.kind === 'uploading' || state.kind === 'reading'
+  const step = currentStep(state)
+  return (
+    <>
+      {/* Only the step is announced; the counts change too often. */}
+      <p className="visually-hidden" aria-live="polite">
+        {active ? step.title : ''}
+      </p>
+      {active && (
+        <ReadingCard
+          name={state.name}
+          since={state.since}
+          step={step}
+          onCancel={state.kind === 'reading' ? () => void upload.remove(state.id) : undefined}
+        />
+      )}
+    </>
+  )
+}
+
+function ReadingCard({ name, since, step, onCancel }: { name: string; since: number; step: Step; onCancel?: () => void }) {
+  const elapsed = useElapsed(since)
+  const card = useRef<HTMLDivElement>(null)
+  useEffect(() => card.current?.scrollIntoView?.({ block: 'nearest' }), [])
+  return (
+    <div className="reading" ref={card}>
+      <div className="page" aria-hidden="true">
+        <i />
+        <i />
+        <i />
+        <i />
+        <i />
+      </div>
+      <h2>{step.title}</h2>
+      <p className="reading-name">{name}</p>
+      {!!step.total && (
+        <>
+          <progress max={step.total} value={step.done} aria-label="Sections read" />
+          <p className="tabular">
+            {step.done} of {step.total} sections
+          </p>
+        </>
+      )}
+      <p className="small">{step.note}</p>
+      <p className="reading-time tabular" aria-hidden="true">
+        {Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(2, '0')}
+      </p>
+      {onCancel && (
+        <button type="button" className="link" onClick={onCancel}>
+          Cancel
+        </button>
+      )}
+    </div>
+  )
+}
+
+export function UploadError({ upload }: { upload: Upload }) {
   const { state } = upload
   return (
     <div aria-live="polite">
-      {state.kind === 'uploading' && (
-        <div className="loading">
-          <span className="spinner" aria-hidden="true" />
-          <p>Reading {state.name}. Long documents can take a few minutes.</p>
-        </div>
-      )}
       {state.kind === 'error' && (
         <div className="banner error">
           <p>{state.message}</p>

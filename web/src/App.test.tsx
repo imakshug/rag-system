@@ -54,7 +54,19 @@ afterEach(() => {
   sessionStorage.clear()
 })
 
-const uploaded = { document_id: 'D'.repeat(22), filename: 'notes.md', chunks: 3, pages: null, overview: null }
+const uploaded = {
+  document_id: 'D'.repeat(22),
+  filename: 'notes.md',
+  status: 'ready',
+  done: 0,
+  total: 0,
+  error: null,
+  chunks: 3,
+  pages: null,
+  overview: null,
+}
+const documentPath = `/documents/${uploaded.document_id}`
+const accepted: Handler = () => json({ ...uploaded, status: 'waiting', chunks: 0 }, 202)
 
 const overview = {
   about: 'Notes about a launch [1].',
@@ -66,7 +78,7 @@ const overview = {
 
 async function uploadFile(name = 'notes.md') {
   await screen.findByText('Server ready.')
-  const input = screen.getByLabelText('Upload a PDF, DOCX, TXT or MD file')
+  const input = screen.getByLabelText('Upload a document or image')
   fireEvent.change(input, { target: { files: [new File(['# Notes'], name)] } })
 }
 
@@ -205,6 +217,20 @@ describe('App', () => {
     expect(body.textContent).toContain('[9]')
   })
 
+  it('shows bold, code and lists in an answer', async () => {
+    const text = 'Two steps:\n1. Open **FastAPI** [1]\n2. Call `**kwargs`\n\n- one\n- two\n\n### Note\nDone.'
+    mockApi({ '/health': healthy, '/ask': () => json({ ...answer, text }) })
+    render(<App />)
+    await askQuestion()
+    await screen.findByRole('heading', { name: 'Answer' })
+    const body = document.querySelector('.answer-text')!
+    expect(body.innerHTML).not.toMatch(/\*\*(?!kwargs)|###/)
+    expect([...body.querySelectorAll('ol > li')].map((li) => li.textContent)).toEqual(['Open FastAPI 1', 'Call **kwargs'])
+    expect(body.querySelectorAll('ul > li')).toHaveLength(2)
+    expect([...body.querySelectorAll('strong')].map((s) => s.textContent)).toEqual(['FastAPI', 'Note'])
+    expect(body.querySelector('li a.cite')).toBeTruthy()
+  })
+
   it('uploads a document, then sends its id with questions and searches', async () => {
     sessionStorage.clear()
     const fetchMock = mockApi({
@@ -212,13 +238,13 @@ describe('App', () => {
       '/documents': (_url, init) => {
         expect(init?.method).toBe('POST')
         expect((init!.body as FormData).get('file')).toBeInstanceOf(File)
-        return json(uploaded)
+        return accepted(_url, init)
       },
       '/ask': (_url, init) => {
         expect(JSON.parse(String(init?.body))).toEqual({ question: 'what?', document_id: uploaded.document_id })
         return json({ detail: 'Answers are off: no model credentials are configured.' }, 503)
       },
-      [`/documents/${uploaded.document_id}`]: () => new Response(null, { status: 204 }),
+      [documentPath]: (_url, init) => (init?.method === 'DELETE' ? new Response(null, { status: 204 }) : json(uploaded)),
       '/search': (url) => {
         expect(url.searchParams.get('document_id')).toBe(uploaded.document_id)
         return json([])
@@ -226,8 +252,8 @@ describe('App', () => {
     })
     render(<App />)
     await uploadFile()
-    expect(await screen.findByText('notes.md')).toBeTruthy()
-    expect(screen.getByText('(3 sections)')).toBeTruthy()
+    expect(await screen.findByText('(3 sections)')).toBeTruthy()
+    expect(screen.getByText('notes.md')).toBeTruthy()
     expect(screen.getByText(/No overview is available/)).toBeTruthy()
     expect(JSON.parse(sessionStorage.getItem('rag.document') ?? '{}').id).toBe(uploaded.document_id)
 
@@ -235,11 +261,13 @@ describe('App', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Ask' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Search the document instead' }))
     await screen.findByRole('heading', { name: 'No passages found' })
-    expect(fetchMock).toHaveBeenCalledTimes(4)
+    expect(fetchMock).toHaveBeenCalledTimes(5)
+    const view = screen.getByRole('link', { name: 'View document' })
+    expect(view.getAttribute('href')).toBe(`http://api.test${documentPath}/file`)
 
     vi.stubGlobal('confirm', () => true)
     fireEvent.click(screen.getByRole('button', { name: 'Delete document' }))
-    expect(await screen.findByRole('button', { name: /Drop a document here/ })).toBeTruthy()
+    expect(await screen.findByRole('button', { name: /Drop a document or image here/ })).toBeTruthy()
     expect(fetchMock.mock.calls.at(-1)?.[1]?.method).toBe('DELETE')
     expect(sessionStorage.getItem('rag.document')).toBeNull()
   })
@@ -270,11 +298,44 @@ describe('App', () => {
 
   it('shows the size limit message for a 413', async () => {
     sessionStorage.clear()
-    mockApi({ '/health': healthy, '/documents': () => json({ detail: 'The file is larger than 10 MB.' }, 413) })
+    mockApi({ '/health': healthy, '/documents': () => json({ detail: 'The file is larger than 50 MB.' }, 413) })
     render(<App />)
     await uploadFile()
-    expect(await screen.findByText('The file was not accepted: The file is larger than 10 MB.')).toBeTruthy()
-    expect(screen.getByRole('button', { name: /Drop a document here/ })).toBeTruthy()
+    expect(await screen.findByText('The file was not accepted: The file is larger than 50 MB.')).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Drop a document or image here/ })).toBeTruthy()
+  })
+
+  it('shows reading progress, carries on after a reload and can be cancelled', async () => {
+    sessionStorage.clear()
+    const reading = { ...uploaded, status: 'reading', done: 210, total: 500, chunks: 0 }
+    const fetchMock = mockApi({
+      '/health': healthy,
+      '/documents': accepted,
+      [documentPath]: (_url, init) => (init?.method === 'DELETE' ? new Response(null, { status: 204 }) : json(reading)),
+    })
+    render(<App />)
+    await uploadFile()
+    expect(await screen.findByText('210 of 500 sections')).toBeTruthy()
+
+    cleanup()
+    render(<App />)
+    expect(await screen.findByText('210 of 500 sections')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(await screen.findByRole('button', { name: /Drop a document or image here/ })).toBeTruthy()
+    expect(fetchMock.mock.calls.at(-1)?.[1]?.method).toBe('DELETE')
+    expect(sessionStorage.getItem('rag.reading')).toBeNull()
+  })
+
+  it.each([
+    [() => json({ ...uploaded, status: 'failed', error: 'Password-protected PDFs are not supported.' }), /Password-protected PDFs/],
+    [() => json({ detail: 'This document was not found.' }, 404), /The server restarted before it finished/],
+  ])('says why a document was not read (%#)', async (status, message) => {
+    sessionStorage.clear()
+    mockApi({ '/health': healthy, '/documents': accepted, [documentPath]: status })
+    render(<App />)
+    await uploadFile()
+    expect(await screen.findByText(message)).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Drop a document or image here/ })).toBeTruthy()
   })
 
   it('asks for a new upload when the document has expired', async () => {
@@ -297,7 +358,8 @@ describe('App', () => {
     sessionStorage.clear()
     const fetchMock = mockApi({
       '/health': healthy,
-      '/documents': () => json({ ...uploaded, overview }),
+      '/documents': accepted,
+      [documentPath]: () => json({ ...uploaded, overview }),
       '/ask': () => json(answer),
     })
     render(<App />)
@@ -308,10 +370,35 @@ describe('App', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Where is the code?' }))
     await screen.findByRole('heading', { name: 'Answer' })
-    expect(JSON.parse(String(fetchMock.mock.calls[2][1]?.body))).toEqual({
+    expect(JSON.parse(String(fetchMock.mock.calls[3][1]?.body))).toEqual({
       question: 'Where is the code?',
       document_id: uploaded.document_id,
     })
+  })
+
+  it('shows the preview of a cited image and says when images were skipped', async () => {
+    sessionStorage.clear()
+    const image = `/documents/${uploaded.document_id}/images/1`
+    mockApi({
+      '/health': healthy,
+      '/documents': accepted,
+      [documentPath]: () => json({ ...uploaded, images_skipped: 2 }),
+      '/ask': () => json({ ...answer, citations: [{ ...answer.citations[0], heading: 'page 1, image 1', image }] }),
+    })
+    render(<App />)
+    await uploadFile()
+    expect(await screen.findByText(/Images that could not be read: 2\./)).toBeTruthy()
+    expect(screen.getByText(/images are sent to OpenRouter/)).toBeTruthy()
+    typeAndAsk('what is pictured?')
+    await screen.findByRole('heading', { name: 'Answer' })
+    const preview = document.querySelector<HTMLImageElement>('img.preview')!
+    expect(preview.getAttribute('src')).toBe(`http://api.test${image}`)
+    expect(preview.alt).toContain('page 1, image 1')
+    const description = screen.getByText('What the AI read in this image').closest('details')!
+    expect(description.open).toBe(false)
+    expect(description.textContent).toContain('passage one')
+    fireEvent.error(preview)
+    expect(preview.hidden).toBe(true)
   })
 
   it('sends the last turns with a follow-up, keeps them across a reload and clears them on New chat', async () => {

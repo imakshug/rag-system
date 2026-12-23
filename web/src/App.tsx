@@ -6,13 +6,15 @@ import {
   MAX_HISTORY_TURNS,
   MAX_QUESTION_CHARS,
   ask,
+  fileUrl,
   health,
   search,
 } from './api'
 import type { AskResponse, SearchHit, Turn } from './api'
 import { OverviewPanel } from './Overview'
 import { Answer, SearchResults } from './Results'
-import { DropZone, Icon, UploadStatus } from './Upload'
+import { DropZone, Icon, UploadError, UploadProgress } from './Upload'
+import { useElapsed } from './useElapsed'
 import { useUpload } from './useUpload'
 import type { ActiveDocument } from './useUpload'
 
@@ -95,16 +97,6 @@ function historyBefore(entries: Entry[], id: number, docId?: string): Turn[] {
     .slice(-MAX_HISTORY_TURNS)
 }
 
-function useElapsed(since: number | null): number {
-  const [now, setNow] = useState(Date.now)
-  useEffect(() => {
-    if (since === null) return
-    const timer = setInterval(() => setNow(Date.now()), 250)
-    return () => clearInterval(timer)
-  }, [since])
-  return since === null ? 0 : Math.max(0, Math.floor((now - since) / 1000))
-}
-
 function useServer(onReady: () => void): [Server, () => void] {
   const [server, setServer] = useState<Server>(() => ({ state: 'warming', since: Date.now() }))
   useEffect(() => {
@@ -163,15 +155,24 @@ function ServerStatus({ server, retry }: { server: Server; retry: () => void }) 
   )
 }
 
-function Loading({ mode, since, source }: { mode: Mode; since: number; source: string }) {
+function Loading({ mode, since }: { mode: Mode; since: number }) {
   const elapsed = useElapsed(since)
   return (
-    <div className="loading">
-      <span className="spinner" aria-hidden="true" />
-      <p>
-        {mode === 'ask' ? `Searching ${source} and writing an answer` : `Searching ${source}`}{' '}
-        <span className="tabular">{elapsed} s</span>
+    <div className="writing">
+      <p className="writing-label">
+        <span className="dots" aria-hidden="true">
+          <i />
+          <i />
+          <i />
+        </span>
+        {mode === 'ask' ? 'Finding the right passages and writing an answer' : 'Finding the right passages'}
+        <span className="tabular small">{elapsed} s</span>
       </p>
+      <div className="ghost" aria-hidden="true">
+        <i />
+        <i />
+        <i />
+      </div>
       {elapsed >= 20 && (
         <p className="small">
           Still working. If the server went idle it is waking up again, which can take about a minute.
@@ -294,6 +295,7 @@ export default function App() {
   const empty = question.trim() === ''
   const ready = server.state === 'ready'
   const upload = useUpload(chooseDocument, !ready || busy)
+  const uploading = upload.state.kind === 'uploading' || upload.state.kind === 'reading'
   async function deleteActive({ id, filename }: ActiveDocument) {
     if (!window.confirm(`Delete ${filename}? This also clears the chat about it.`)) return
     if (await upload.remove(id)) chooseDocument(null)
@@ -318,8 +320,14 @@ export default function App() {
             <>
               <h2>Chatting with</h2>
               <p>
-                <strong>{doc.filename}</strong> <span className="small">({doc.chunks} sections)</span>
+                <strong>{doc.filename}</strong> <span className="small">({doc.chunks} {doc.chunks === 1 ? 'section' : 'sections'})</span>
               </p>
+              {doc.hasFile && (
+                // Browsers cannot show DOCX, so the server sends it as a download.
+                <a className="view" href={fileUrl(doc.id)} target="_blank" rel="noreferrer">
+                  {/\.docx$/i.test(doc.filename) ? 'Download document' : 'View document'}
+                </a>
+              )}
               <button type="button" className="link" onClick={() => void deleteActive(doc)} disabled={upload.off}>
                 Delete document
               </button>
@@ -331,12 +339,20 @@ export default function App() {
         </a>
       </header>
 
+      {doc && <OverviewPanel overview={doc.overview} onAsk={(q) => submit('ask', q)} disabled={busy || !ready} />}
+
       <main className="chat">
         <div className="scroll">
           <div className="column">
             <ServerStatus server={server} retry={retryServer} />
 
-            {!doc && entries.length === 0 && (
+            {!!doc?.imagesSkipped && (
+              <p className="small">
+                Images that could not be read: {doc.imagesSkipped}. Answers will not cover them.
+              </p>
+            )}
+
+            {!doc && entries.length === 0 && !uploading && (
               <div className="welcome">
                 <h2>What do you want to read?</h2>
                 <p className="small">Upload a document and ask about it. Every answer shows its sources.</p>
@@ -344,7 +360,11 @@ export default function App() {
               </div>
             )}
 
-            {doc && <OverviewPanel overview={doc.overview} onAsk={(q) => submit('ask', q)} disabled={busy || !ready} />}
+            {doc && entries.length === 0 && !uploading && (
+              <div className="welcome">
+                <h2>What do you want to know?</h2>
+              </div>
+            )}
 
             <p className="visually-hidden" role="status" aria-live="polite">
               {statusText(server, last)}
@@ -363,7 +383,7 @@ export default function App() {
                   </p>
                 )}
                 {entry.kind === 'loading' && (
-                  <Loading mode={entry.mode} since={entry.since} source="the document" />
+                  <Loading mode={entry.mode} since={entry.since} />
                 )}
                 {entry.kind === 'answer' && (
                   <Answer data={entry.data} prefix={`t${entry.id}`} />
@@ -389,11 +409,13 @@ export default function App() {
               </div>
             ))}
             </section>
+
+            <UploadProgress upload={upload} />
           </div>
         </div>
 
         <div className="composer column">
-          <UploadStatus upload={upload} />
+          <UploadError upload={upload} />
           <form className="ask" onSubmit={onSubmit}>
             <button type="button" className="icon-button" onClick={upload.pick} disabled={upload.off} aria-label="Attach a document">
               <Icon name="clip" />
@@ -416,7 +438,7 @@ export default function App() {
             </button>
           </form>
           {upload.field}
-          <p className="privacy">Questions and document passages are sent to OpenRouter. Don&rsquo;t share anything confidential.</p>
+          <p className="privacy">Questions, document passages and images are sent to OpenRouter. Don&rsquo;t share anything confidential.</p>
         </div>
       </main>
     </div>

@@ -1,19 +1,31 @@
-"""Text extraction from uploaded files: PDF, DOCX, TXT and Markdown.
+"""Text and image extraction from uploaded files: PDF, DOCX, TXT, Markdown and images.
 
 Uploads are untrusted: the type is checked by extension and by magic bytes, and every
 size that could exhaust memory or time is bounded before the parser runs. DOCX headings
 become Markdown headings, so the heading-aware chunker sees the document's structure.
+Images are only extracted here; `rag.uploads` has them described.
 """
 
 import io
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
-MAX_UPLOAD_BYTES = 10_000_000
-MAX_PDF_PAGES = 300
+from rag.images import (
+    DocumentImage,
+    collect,
+    docx_candidates,
+    open_image,
+    pdf_candidates,
+    prepare,
+)
+
+MAX_UPLOAD_BYTES = 50_000_000
+MAX_PDF_PAGES = 1000
 # A DOCX is a zip: a few MB can expand to GBs. Real text-heavy documents stay far below.
-MAX_DOCX_UNCOMPRESSED_BYTES = 50_000_000
-EXTENSIONS = (".pdf", ".docx", ".txt", ".md")
+MAX_DOCX_UNCOMPRESSED_BYTES = 150_000_000
+# Extension to the format the content must really be.
+IMAGE_FORMATS = {".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG", ".webp": "WEBP"}
+EXTENSIONS = (".pdf", ".docx", ".txt", ".md", *IMAGE_FORMATS)
 
 _PDF_MAGIC = b"%PDF-"
 _ZIP_MAGIC = b"PK\x03\x04"
@@ -35,26 +47,36 @@ class FileTooLargeError(UploadError):
 class ParsedDocument:
     text: str
     pages: int | None  # PDFs only
+    images: tuple[DocumentImage, ...] = ()
 
 
-def parse_upload(filename: str, data: bytes) -> ParsedDocument:
-    """Extract the text of an uploaded file, or raise an UploadError subclass."""
+def check_upload(filename: str, data: bytes) -> str:
+    """The file's extension, or an UploadError subclass if it is refused without parsing."""
     if len(data) > MAX_UPLOAD_BYTES:
         raise FileTooLargeError(f"The file is larger than {MAX_UPLOAD_BYTES // 1_000_000} MB.")
     extension = "." + filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
     if extension not in EXTENSIONS:
-        raise UnsupportedFileError("Only PDF, DOCX, TXT and MD files are supported.")
+        raise UnsupportedFileError(
+            "Only PDF, DOCX, TXT, MD, PNG, JPG and WEBP files are supported."
+        )
+    return extension
+
+
+def parse_upload(filename: str, data: bytes) -> ParsedDocument:
+    """Extract the text and images of an uploaded file, or raise an UploadError subclass."""
+    extension = check_upload(filename, data)
     if extension == ".pdf":
         parsed = _parse_pdf(data)
     elif extension == ".docx":
-        parsed = ParsedDocument(_parse_docx(data), None)
+        parsed = _parse_docx(data)
+    elif extension in IMAGE_FORMATS:
+        parsed = _parse_image(data, IMAGE_FORMATS[extension])
     else:
         parsed = ParsedDocument(_parse_text(data), None)
-    if not parsed.text.strip():
-        raise UploadError(
-            "No text could be extracted from this file. Scanned documents and images "
-            "need OCR, which is not supported."
-        )
+    # PDF text can contain NUL characters, which Postgres rejects.
+    parsed = replace(parsed, text=parsed.text.replace("\x00", ""))
+    if not parsed.text.strip() and not parsed.images:
+        raise UploadError("No text or usable images were found in this file.")
     return parsed
 
 
@@ -80,10 +102,27 @@ def _parse_pdf(data: bytes) -> ParsedDocument:
         if isinstance(err, UploadError):
             raise
         raise UploadError("The PDF could not be read; it may be damaged.") from err
-    return ParsedDocument(text, pages)
+    return ParsedDocument(text, pages, tuple(collect(pdf_candidates(reader.pages))))
 
 
-def _parse_docx(data: bytes) -> str:
+def _parse_image(data: bytes, expected: str) -> ParsedDocument:
+    try:
+        image = open_image(data)
+    except ValueError as err:  # open_image's own size limit
+        raise FileTooLargeError("The image dimensions are too large.") from err
+    except Exception as err:  # not an image, or Pillow's decompression bomb error
+        raise _mismatch("image") from err
+    if image.format != expected:
+        raise _mismatch(expected)
+    # No tiny-image rule: the user chose this file.
+    try:
+        prepared = prepare("image 1", image)
+    except Exception as err:
+        raise UploadError("The image could not be read; it may be damaged.") from err
+    return ParsedDocument("", None, (prepared,))
+
+
+def _parse_docx(data: bytes) -> ParsedDocument:
     if not data.startswith(_ZIP_MAGIC):
         raise _mismatch("DOCX")
     try:
@@ -112,7 +151,8 @@ def _parse_docx(data: bytes) -> str:
         text = paragraph.text.strip()
         if text:
             lines.append(_heading_prefix(paragraph.style.name if paragraph.style else "") + text)
-    return "\n\n".join(lines)
+    images = tuple(collect(docx_candidates(document)))
+    return ParsedDocument("\n\n".join(lines), None, images)
 
 
 def _heading_prefix(style: str) -> str:
