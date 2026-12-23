@@ -21,6 +21,11 @@ Build one phase at a time. After each phase: review the code, fix Critical and H
 | 11 | Chunk-size experiments, final held-out evaluation, answer quality | 2 | Done |
 | — | Hosting check (after Phase 4), minimal deployment (after Phase 6) | — | Hosting check: code done, deployment pending |
 | — | Streamlit interface, README, final deployment | — | Interface, README and audit done ([audit](audit.md)); deployment pending |
+| D1 | FastAPI service, Dockerfile, CI image build | — | In progress |
+| D1b | Document uploads: ask questions about your own file | — | Planned; Postgres on Neon ([details](#deployment-and-uploads)) |
+| D2 | React frontend (Vite, TypeScript) on Cloudflare Pages | — | Planned |
+| D3 | Cloud Run deployment; measure cold start, p50/p95, memory | — | Planned |
+| D4 | README: architecture diagram, live link, results | — | Planned |
 
 ## Rules for every phase
 
@@ -392,6 +397,19 @@ uv run python -m evals.answers --mode hybrid --rerank        # real model calls
 - README: setup, architecture, results, limitations, rebuilding the index
 - Deployment (see `../docs/04-deployment.md` in the workspace): pinned dependencies, secrets in the host's settings, spending limit
 - Final engineering audit with PASS, FAIL or NOT VERIFIED for each requirement
+
+## Deployment and uploads
+
+Hosting decision (engineering council, 2026-12-21): FastAPI in Docker on Google Cloud Run (scale to zero, `--memory 2Gi --max-instances 1 --concurrency 4 --cpu-boost`, models and index baked into the image), React frontend on Cloudflare Pages. Kill criteria within 30 days: p95 time to first answer over 20 s, any charge above $0, or an out-of-memory kill.
+
+D1b, document uploads:
+
+- `POST /documents` accepts PDF, DOCX, TXT or MD; at most 10 MB and about 300 pages; per-IP upload limit. Text goes through the existing chunker and embedder.
+- `/ask` and `/search` take an optional `document_id`; without it they use the FastAPI docs. Same hybrid search, reranking, citation check and refusal.
+- The FastAPI docs stay the default and the only evaluated corpus; answer quality on uploads is not measured.
+- Uploaded text is sent to OpenRouter as context; the frontend must say so.
+- Storage (decided 2026-12-21): Postgres on Neon's free plan (1 GB, no overage billing). Tables `documents` (id, filename, created, last used) and `chunks` (document id, position, heading, text, embedding). Search loads one document's chunks and runs the existing hybrid code in process, so no pgvector and Chroma stays the only vector store. Uploads unused for 7 days are deleted. Local development uses a separate Neon `dev` branch; unit tests use a fake store. Connection string in `DATABASE_URL` (host secret, never committed).
+- Tests: parsers, limits, expiry or deletion, `document_id` routing; fakes only, no network.
 
 ## Known limitations so far
 
