@@ -5,7 +5,15 @@ from collections.abc import Callable
 
 import pytest
 
-from rag.answer import INSUFFICIENT, REFUSAL, SYSTEM_PROMPT, UNVERIFIED, ask, build_prompt
+from rag.answer import (
+    DOCUMENT_REFUSAL,
+    INSUFFICIENT,
+    REFUSAL,
+    SYSTEM_PROMPT,
+    UNVERIFIED,
+    ask,
+    build_prompt,
+)
 from rag.llm import Completion, LLMError
 from rag.models import Chunk, SearchResult
 
@@ -201,6 +209,14 @@ def test_real_ids_are_named_after_the_sources_of_an_upload_only() -> None:
         ask("How?", FakeRetriever(CORS), llm, k=1, document=document)
         after_sources = llm.prompts[0][1].rsplit("</source>", 1)[1]
         assert (f"The only real source ids are: {CORS.id}." in after_sources) is document
+
+
+def test_a_refusal_with_extra_words_is_a_refusal_unless_it_cites() -> None:
+    for text in (INSUFFICIENT, f"{INSUFFICIENT} only", f"{INSUFFICIENT} ONLY\n"):
+        answer = ask("q?", FakeRetriever(CORS), FakeLLM(text), document=True)
+        assert (answer.text, answer.found, answer.withheld) == (DOCUMENT_REFUSAL, False, False)
+    cited = ask("q?", FakeRetriever(CORS), FakeLLM(f"{INSUFFICIENT} but see [{CORS.id}]"))
+    assert cited.found
 
 
 def test_planted_instruction_followed_by_model_is_still_bound_by_citations() -> None:

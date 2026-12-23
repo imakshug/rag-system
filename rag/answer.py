@@ -148,7 +148,9 @@ def ask(
         by_id = {result.chunk.id: result.chunk for result in results}
         cited = list(dict.fromkeys(CITATION.findall(completion.text)))
         invented = [chunk_id for chunk_id in cited if chunk_id not in by_id]
-        if completion.text.strip() != INSUFFICIENT:
+        # The model sometimes copies the "only" of its instructions after the keyword.
+        refused = not cited and completion.text.strip().startswith(INSUFFICIENT)
+        if not refused:
             if invented or not cited:
                 logger.warning("Rejected answer: %d invented, %d cited.", len(invented), len(cited))
                 text = unverified
