@@ -65,9 +65,10 @@ class Searcher(Protocol):
     ) -> list[SearchResult]: ...
 
 
-def build_prompt(question: str, results: Sequence[SearchResult]) -> str:
+def build_prompt(question: str, results: Sequence[SearchResult], document: bool = True) -> str:
     """The user message: the sources, then the question."""
-    sources = format_sources([result.chunk for result in results])
+    # Nobody can plant text in the FastAPI docs, so their evaluated prompt stays as it was.
+    sources = format_sources([result.chunk for result in results], name_ids=document)
     return f"Sources:\n\n{sources}\n\nQuestion: {question}"
 
 
@@ -138,7 +139,7 @@ def ask(
     unsupported: list[str] = []
     if results:
         with step("model"):
-            prompt = build_prompt(question, results)
+            prompt = build_prompt(question, results, document)
             if on_text is not None and isinstance(llm, StreamingLLM):
                 completion = llm.stream(system, prompt, _draft(on_text))
             else:

@@ -120,7 +120,8 @@ def _heading(part: Sequence[Chunk]) -> str:
 
 def _sample(part: Sequence[Chunk]) -> Sequence[Chunk]:
     """All passages if they fit in one prompt, else as many as fit, evenly spaced."""
-    lengths = [len(format_sources([c])) for c in part]
+    # Each ID is named once more after the sources.
+    lengths = [len(format_sources([c], name_ids=False)) + len(c.id) + 2 for c in part]
     keep = len(part)
     while True:
         picked = sorted({round(i * (len(part) - 1) / max(1, keep - 1)) for i in range(keep)})

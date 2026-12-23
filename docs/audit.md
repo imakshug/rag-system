@@ -25,7 +25,7 @@ Checks run: `uv run pytest` (281 passed, 1 skipped), `ruff check .`, `ruff forma
 |---|---|---|
 | Held-out set run once, not used for tuning | PASS | Settings fixed on dev, then one held-out run per variant |
 | LLM: timeout, at most two retries, no retry on permanent errors | PASS | `test_llm.py` with a fake transport; behaviour against a real provider outage NOT VERIFIED |
-| Prompt injection: document text treated as data | PARTIAL | Source fences defused and uncited claims rejected (tests); no adversarial test against the real model |
+| Prompt injection: document text treated as data | PARTIAL | Source fences defused and uncited claims rejected (tests); 35 attacks tried on the real model 2026-12-23, results in `docs/CHECKLIST.md` |
 | Per-claim grounding | PARTIAL | Citations are checked per answer; 2 of 14 reviewed answers added a small unsupported detail |
 | Models loaded once | PASS | `lru_cache` loaders and `st.cache_resource`; reranker load-once test |
 | Bounded inputs and outputs | PASS | Question 1,000 characters, k 1-50, rerank 50 candidates, prompt 30,000 characters, 2,000 output tokens |
