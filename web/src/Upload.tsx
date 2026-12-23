@@ -69,7 +69,10 @@ export function UploadProgress({ upload }: { upload: Upload }) {
 function ReadingCard({ name, since, step, onCancel }: { name: string; since: number; step: Step; onCancel?: () => void }) {
   const elapsed = useElapsed(since)
   const card = useRef<HTMLDivElement>(null)
-  useEffect(() => card.current?.scrollIntoView?.({ block: 'nearest' }), [])
+  // Braces matter: scrollIntoView returns a promise in newer browsers, and React would call it as a clean-up.
+  useEffect(() => {
+    card.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [])
   return (
     <div className="reading" ref={card}>
       <div className="page" aria-hidden="true">
