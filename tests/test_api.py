@@ -5,7 +5,7 @@ from collections.abc import Iterator
 import pytest
 from fastapi.testclient import TestClient
 
-from api.main import ASK_LIMIT, RateLimiter, Services, create_app
+from api.main import ASK_LIMIT, SEARCH_LIMIT, RateLimiter, Services, create_app
 from rag.config import Settings
 from rag.embedding import EmbeddingError
 from rag.llm import Completion, LLMError
@@ -162,6 +162,16 @@ def test_ask_is_rate_limited_per_forwarded_client(client: TestClient) -> None:
     assert client.post("/ask", json={"question": "q"}, headers=other).status_code == 200
 
 
+def test_search_has_its_own_rate_limit_with_retry_after(client: TestClient) -> None:
+    for _ in range(SEARCH_LIMIT):
+        assert client.get("/search", params={"q": "path"}).status_code == 200
+    limited = client.get("/search", params={"q": "path"})
+    assert limited.status_code == 429
+    assert limited.headers["retry-after"] == "60"
+    # Searching does not use up the question budget.
+    assert client.post("/ask", json={"question": "q"}).status_code == 200
+
+
 def test_rate_limiter_window_slides() -> None:
     now = [0.0]
     limiter = RateLimiter(2, 60.0, clock=lambda: now[0])
@@ -178,4 +188,5 @@ def test_cors_allows_only_configured_origins() -> None:
         allowed = c.get("/health", headers={"Origin": "https://app.example"})
         denied = c.get("/health", headers={"Origin": "https://evil.example"})
     assert allowed.headers["access-control-allow-origin"] == "https://app.example"
+    assert allowed.headers["access-control-expose-headers"] == "Retry-After"
     assert "access-control-allow-origin" not in denied.headers

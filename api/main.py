@@ -27,7 +27,8 @@ from rag.llm import LLM, LLMError, OpenRouterClient
 from rag.retrieve import DEFAULT_K, MAX_K, MAX_QUESTION_CHARS, InvalidQueryError, Retriever
 
 ASK_LIMIT = 10  # questions per client per window: protects the shared spending limit
-ASK_WINDOW_SECONDS = 60.0
+SEARCH_LIMIT = 30  # searches per client per window: each reranks on the single instance's CPU
+WINDOW_SECONDS = 60.0
 
 
 class Index(Searcher, Protocol):
@@ -130,7 +131,13 @@ def create_app(
 ) -> FastAPI:
     settings = settings or get_settings()
     services: list[Services] = []  # filled once at start-up, shared by every request
-    limiter = RateLimiter(ASK_LIMIT, ASK_WINDOW_SECONDS)
+    ask_limiter = RateLimiter(ASK_LIMIT, WINDOW_SECONDS)
+    search_limiter = RateLimiter(SEARCH_LIMIT, WINDOW_SECONDS)
+
+    def check(limiter: RateLimiter, request: Request, message: str) -> None:
+        if not limiter.allow(client_key(request)):
+            # The full window is an upper bound on the wait; good enough for a retry hint.
+            raise HTTPException(429, message, headers={"Retry-After": str(int(WINDOW_SECONDS))})
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -148,6 +155,7 @@ def create_app(
             allow_origins=origins,
             allow_methods=["GET", "POST"],
             allow_headers=["Content-Type"],
+            expose_headers=["Retry-After"],  # browsers hide non-safelisted headers otherwise
         )
     app.add_exception_handler(InvalidQueryError, _error(422))
     app.add_exception_handler(LLMError, _error(502))
@@ -160,8 +168,10 @@ def create_app(
     @app.get("/search")
     def search(
         q: Annotated[str, Query(min_length=1, max_length=MAX_QUESTION_CHARS)],
+        request: Request,
         k: Annotated[int, Query(ge=1, le=MAX_K)] = DEFAULT_K,
     ) -> list[SearchHit]:
+        check(search_limiter, request, "Too many searches; try again in a minute.")
         results = services[0].retriever.search(
             q, k=k, mode=settings.search_mode, rerank=settings.search_rerank
         )
@@ -182,8 +192,7 @@ def create_app(
         llm = services[0].llm
         if llm is None:
             raise HTTPException(503, "Answers are off: no model credentials are configured.")
-        if not limiter.allow(client_key(request)):
-            raise HTTPException(429, "Too many questions; try again in a minute.")
+        check(ask_limiter, request, "Too many questions; try again in a minute.")
         answer = ask(
             body.question,
             services[0].retriever,
