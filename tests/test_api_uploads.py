@@ -1,0 +1,125 @@
+"""HTTP API tests for document uploads, with a fake store, embedder and model."""
+
+from collections.abc import Iterator
+
+import pytest
+from fakes import FakeDocumentStore, FakeEmbedder
+from fastapi.testclient import TestClient
+from test_api import CHUNK, FakeLLM, FakeRetriever
+
+from api.main import UPLOAD_LIMIT, UPLOADS_OFF, Services, create_app
+from rag.config import Settings
+from rag.llm import Completion
+from rag.parsing import MAX_UPLOAD_BYTES
+from rag.uploads import Uploads
+
+DOC = b"# Cooking\n\nBoil pasta for nine minutes.\n\n## Storage\n\nKeep basil in water.\n"
+
+
+class CitingLLM(FakeLLM):
+    """Cites the first source it is shown, so the test sees which chunks were searched."""
+
+    def complete(self, system: str, user: str) -> Completion:
+        self.text = f"Answer [{user.split('<source id="')[1][:16]}]."
+        return super().complete(system, user)
+
+
+def make_client(store: FakeDocumentStore | None) -> TestClient:
+    settings = Settings(_env_file=None, search_mode="hybrid", search_rerank=False)
+    uploads = Uploads(store, FakeEmbedder(), 1200, 0) if store is not None else None
+    return TestClient(
+        create_app(settings, lambda _s: Services(FakeRetriever(), CitingLLM(), uploads))
+    )
+
+
+@pytest.fixture
+def client() -> Iterator[TestClient]:
+    with make_client(FakeDocumentStore()) as c:
+        yield c
+
+
+def file(name: str = "recipes.md", data: bytes = DOC) -> dict[str, tuple[str, bytes]]:
+    return {"file": (name, data)}
+
+
+def test_upload_then_ask_and_search_use_the_document(client: TestClient) -> None:
+    response = client.post("/documents", files=file())
+    assert response.status_code == 200
+    body = response.json()
+    assert body["filename"] == "recipes.md" and body["chunks"] == 2 and body["pages"] is None
+    document_id = body["document_id"]
+
+    answer = client.post("/ask", json={"question": "basil?", "document_id": document_id}).json()
+    assert answer["found"] is True
+    assert answer["citations"][0]["source"] == "recipes.md"
+    assert answer["citations"][0]["id"] != CHUNK.id
+
+    hits = client.get("/search", params={"q": "basil", "document_id": document_id}).json()
+    assert {h["source"] for h in hits} == {"recipes.md"}
+    # Without an id the FastAPI docs are used as before.
+    assert client.get("/search", params={"q": "basil"}).json()[0]["id"] == CHUNK.id
+
+
+def test_unknown_document_is_404(client: TestClient) -> None:
+    missing = "A" * 22
+    assert client.get("/search", params={"q": "x", "document_id": missing}).status_code == 404
+    response = client.post("/ask", json={"question": "x", "document_id": missing})
+    assert response.status_code == 404
+    assert "expired" in response.json()["detail"]
+    assert client.delete(f"/documents/{missing}").status_code == 404
+
+
+def test_malformed_document_id_is_422(client: TestClient) -> None:
+    assert client.get("/search", params={"q": "x", "document_id": "../x"}).status_code == 422
+    assert client.post("/ask", json={"question": "x", "document_id": "short"}).status_code == 422
+
+
+def test_delete_document(client: TestClient) -> None:
+    document_id = client.post("/documents", files=file()).json()["document_id"]
+    assert client.delete(f"/documents/{document_id}").status_code == 204
+    assert client.get("/search", params={"q": "x", "document_id": document_id}).status_code == 404
+
+
+def test_without_database_uploads_are_503_and_the_rest_works() -> None:
+    with make_client(None) as c:
+        response = c.post("/documents", files=file())
+        assert response.status_code == 503
+        assert response.json()["detail"] == UPLOADS_OFF
+        assert c.get("/search", params={"q": "x", "document_id": "A" * 22}).status_code == 503
+        assert c.post("/ask", json={"question": "path"}).status_code == 200
+        assert c.get("/search", params={"q": "path"}).status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("name", "data", "status", "message"),
+    [
+        ("big.txt", b"a" * (MAX_UPLOAD_BYTES + 1), 413, "10 MB"),
+        ("huge.txt", b"a" * (MAX_UPLOAD_BYTES + 200_000), 413, "10 MB"),
+        ("photo.png", b"\x89PNG", 415, "Only PDF"),
+        ("fake.pdf", b"hello", 415, "not a valid PDF"),
+        ("empty.md", b"  ", 422, "OCR"),
+        ("latin1.txt", b"caf\xe9", 422, "UTF-8"),
+    ],
+)
+def test_bad_uploads_are_mapped(
+    client: TestClient, name: str, data: bytes, status: int, message: str
+) -> None:
+    response = client.post("/documents", files=file(name, data))
+    assert response.status_code == status
+    assert message in response.json()["detail"]
+
+
+def test_missing_file_field_is_422(client: TestClient) -> None:
+    response = client.post("/documents", data={"other": "x"})
+    assert response.status_code == 422
+
+
+def test_uploads_are_rate_limited_per_client(client: TestClient) -> None:
+    first = {"X-Forwarded-For": "203.0.113.9"}
+    for _ in range(UPLOAD_LIMIT):
+        assert client.post("/documents", files=file(), headers=first).status_code == 200
+    limited = client.post("/documents", files=file(), headers=first)
+    assert limited.status_code == 429
+    assert limited.headers["retry-after"] == "3600"
+    other = {"X-Forwarded-For": "203.0.113.10"}
+    assert client.post("/documents", files=file(), headers=other).status_code == 200

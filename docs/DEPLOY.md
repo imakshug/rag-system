@@ -4,6 +4,24 @@ This is the single place to pick up the deployment work. **Update it after every
 
 Last updated: 2026-12-23
 
+## Your to-do list (user)
+
+Checked 2026-12-23 with `gcloud` and a check that `DATABASE_URL` exists in `.env` (its value was never printed).
+
+| # | Task | Status | Unblocks |
+|---|---|---|---|
+| 1 | Neon: create project `rag-demo` (AWS US East), branch `dev`, put `DATABASE_URL=...` in `rag-system/.env`, say "neon done" | **Done** 2026-12-23 (linked with `neon init --no-config`; connection tested) | D1b uploads |
+| 2 | Google: wait for the account verification email; answer quickly if Google asks for documents | **Waiting** (all 3 billing accounts `open: False`) | Billing |
+| 3 | Google: once verified, Billing → Account management → link `rag-demo-518606` to "My Billing Account 1"; say "check" | Blocked by 2 (`billingEnabled: False`) | APIs, D3 |
+| 4 | Google: create the ₹100 budget alert (50/90/100%), if not done yet | Unknown (I can't see budgets until billing is active); `scripts/gcp-setup.sh` creates it if missing | Cost safety |
+| 5 | Rotate both OpenRouter keys (pasted in chat): create a new key at openrouter.ai, replace it in `.env`, delete the old ones | To do | Security |
+| 6 | Cloudflare: create a free account (no card needed) | **Done** 2026-12-23, email verified | Frontend deploy |
+| 7 | Skim `evals/questions.jsonl` and `docs/answer-review.md` (marked NOT VERIFIED in the audit) | To do (optional) | Audit sign-off |
+| 8 | Once billing is active: run `bash scripts/gcp-setup.sh`, add the `OPENROUTER_API_KEY` secret value and run the `gh variable set` commands it prints (runbook steps 1 to 3) | Blocked by 3 | D3 deploy |
+| 9 | After the first deploy: connect the repo to Cloudflare Pages (see "Cloudflare Pages" below) | Blocked by 8 and the Cloud Run URL | Frontend deploy |
+
+Done by you: Google Cloud project `rag-demo-518606`, Google Cloud CLI installed, `gcloud auth login`, project set.
+
 ## Decisions
 
 | Topic | Decision | Why |
@@ -12,7 +30,7 @@ Last updated: 2026-12-23
 | Backend host | FastAPI in Docker on Google Cloud Run, region `us-east1`, scale to zero | Only free option that fits about 0.9 GB of models; costs $0 when idle |
 | Cloud Run flags | `--memory 2Gi --max-instances 1 --concurrency 4 --cpu-boost` | Memory headroom; max-instances caps cost |
 | Frontend host | React (Vite + TypeScript) in `web/` on Cloudflare Pages | Free static hosting with a preview build for each pull request |
-| Upload storage (D1b) | Postgres on Neon's free plan: `main` branch for production, `dev` branch for local work | Survives Cloud Run restarts; no overage billing |
+| Upload storage (D1b) | Postgres on Neon's free plan: `production` branch (Neon's default) for Cloud Run, `dev` branch for local work | Survives Cloud Run restarts; no overage billing |
 | Upload search | Load one document's chunks from Postgres and run the existing hybrid search in process (no pgvector) | Chroma stays the only vector store |
 | Kill criteria (30 days) | p95 time to first answer over 20 s, any charge above $0, or an out-of-memory kill. Then switch to vector-only (`SEARCH_RERANK=false`) or another host. | Set by the council |
 
@@ -28,7 +46,12 @@ Full reasoning: [PLAN.md, Deployment and uploads](PLAN.md#deployment-and-uploads
 | Budget alert | ₹100 (about $1) at 50/90/100%; it only sends email, it doesn't cap spending |
 | Index release | tag `index-4c420f75dc43a4da`, published by the "Build index" workflow |
 | LLM | OpenRouter, model `openai/gpt-6-luna`; key in `.env` only (rotate: it was pasted in chat) |
-| Neon | Project `rag-demo` (to be created); `DATABASE_URL` from the `dev` branch goes in `.env` |
+| Neon | Project `rag-demo` (`jolly-leaf-59300060`), org `org-fragrant-hat-95896283`, Postgres 18. Branches: `production` (default, for Cloud Run) and `dev` (`br-lingering-union-bmubic9d`, no expiry, used locally). `neon init` wrote `DATABASE_URL`, `DATABASE_URL_UNPOOLED` and `NEON_BRANCH*` into `.env`; `.neon` (git-ignored) pins the branch. Switch with `neon checkout <branch>` |
+| Cloud Run service (planned) | `rag-api` in `us-east1` |
+| Container image (planned) | `ghcr.io/imakshug/rag-system-api:<commit>`, public on GitHub (free storage; Artifact Registry's 0.5 GB free tier is too small for the ~1 GB image) |
+| Service accounts (planned) | runtime `rag-api-runtime@rag-demo-518606.iam.gserviceaccount.com`, deployer `rag-api-deployer@rag-demo-518606.iam.gserviceaccount.com` |
+| Workload Identity (planned) | pool `github`, provider `github-oidc`; only `imakshug/rag-system` on `refs/heads/main` |
+| Secret Manager (planned) | `OPENROUTER_API_KEY`, `DATABASE_URL` (values added by you from stdin) |
 
 ## Step status
 
@@ -41,26 +64,91 @@ Full reasoning: [PLAN.md, Deployment and uploads](PLAN.md#deployment-and-uploads
 | Google Cloud project created | Done | `rag-demo-518606` |
 | Google Cloud CLI installed and signed in, project set | Done | `gcloud config list` |
 | Billing linked to `rag-demo-518606` | **Blocked** | All billing accounts show `open: False`; account verification under review at Google (can take days) |
-| Cloud Run Admin API and Artifact Registry API enabled | Blocked by billing | `gcloud services list --enabled` showed neither |
-| Neon project, `dev` branch, `DATABASE_URL` in `.env` | **Waiting on user** | `.env` has no `DATABASE_URL` |
-| D1b: document uploads (PDF/DOCX/TXT/MD, Postgres) | Not started; needs Neon | Design in PLAN.md |
-| D3: Cloud Run deploy plus measurements (cold start, p50/p95, memory) | Not started; needs billing | |
+| Cloud Run Admin API enabled (the setup script does it) | Blocked by billing | `gcloud services list --enabled` showed neither |
+| Neon project, `dev` branch, `DATABASE_URL` in `.env` | Done 2026-12-23 | `neon branches list`; psycopg connected to the `dev` branch (Postgres 18) |
+| D1b: document uploads (PDF/DOCX/TXT/MD, Postgres) | Done 2026-12-23 | 350 tests pass; upload, search and delete run against Neon `dev`. Not yet measured on Cloud Run |
+| D3 prep: `scripts/gcp-setup.sh`, `.github/workflows/deploy.yml`, `scripts/measure.py`, runbook below | Done 2026-12-23, not run (no cloud changes) | `bash -n`, shellcheck 0.12.0, actionlint 1.7.12, ruff and mypy on the script; measure script tested against a local stub server; gcloud flags checked with `--help` |
+| Free-cost changes: image moved to public GHCR (no Artifact Registry), `scripts/dev.ps1` runs everything locally | Done 2026-12-23 | Expected cloud cost $0: Cloud Run free tier, public GHCR, Neon free, Cloudflare Pages free. Only OpenRouter costs money (about $0.0002 per answer) |
+| D3: Cloud Run deploy plus measurements (cold start, p50/p95, memory) | Not started; needs billing | Follow "Deploy runbook" |
 | Cloudflare Pages deploy of `web/` | Not started; needs the API URL from D3 | Steps in `web/README.md` |
 | D4: README with diagram, live link, results | Not started | |
 
 ## Next actions
 
-1. **User:** wait for Google's verification email. Then in Billing → Account management, check that the account is active and link `rag-demo-518606`. Say "check".
-2. **User:** create the Neon project and `dev` branch, and put `DATABASE_URL=...` in `rag-system/.env`. Don't paste it in chat. Say "neon done".
-3. **Claude, once Neon is ready:** build D1b, with the plan gate (more than 3 files) already approved: `POST /documents`, an optional `document_id` on `/ask` and `/search`, limits (10 MB, about 300 pages, per IP), deletion after 7 days unused, tests with a fake store. New packages: `psycopg`, `pypdf`, `python-docx`.
-4. **Claude, once billing is active:**
-   - Enable both APIs.
-   - Create the Artifact Registry repo in `us-east1`.
-   - Push the image (CI with workload identity, or `gcloud builds`).
-   - Deploy with the flags above, with secrets (`OPENROUTER_API_KEY`, `DATABASE_URL`) as Cloud Run secrets and `ALLOWED_ORIGINS` set to the Pages URL.
-   - Measure, and record the results here and in PLAN.md.
-5. Deploy `web/` to Cloudflare Pages with `VITE_API_URL` set to the Cloud Run URL. Add the Pages URL to `ALLOWED_ORIGINS`.
-6. D4: README update.
+1. **User:** items 1 to 3 of "Your to-do list" above.
+2. D1b uploads: done 2026-12-23.
+3. **Product direction (2026-12-23):** a general "chat with your documents" assistant. The FastAPI docs remain the built-in sample and the evaluated corpus. D1d and D1c run one after the other, not in parallel: both change `rag/uploads.py` and the web UI.
+   - **D1d, first, in a separate agent:**
+     - On upload, the model reads a spread of passages and returns what the document is, its topics, a short summary and 3 to 4 suggested questions, with citations. This is stored with the document.
+     - Multi-turn chat: the page holds the last few turns (capped) and sends them with each question, so the server stays stateless. Follow-ups are rewritten into standalone questions before search; citations and refusals are unchanged.
+     - The UI becomes a chat thread with a "new chat" button. History is per browser session; no accounts.
+4. **Claude, after D1d: D1c image support, in a separate agent (approved 2026-12-23).**
+   - Images inside PDF/DOCX, plus PNG/JPG/WEBP uploads, are each sent once at upload to the model through `rag/llm.py`, which returns a description plus any readable text.
+   - Each description is stored as a chunk tagged "page N, image M", so the existing hybrid search, reranker and citation check apply.
+   - A preview of each image, under about 100 KB, is stored in Postgres; the cited source card shows it.
+   - Limits: at most 20 images per document, tiny images skipped, duplicates described once. About $0.0001 per image.
+   - Tests use a fake model. Docs updates are included.
+5. **Claude, after uploads land:** update `docs/architecture.html`, `CLAUDE.md` and `README.md` to the API + React + Docker + uploads + Cloud Run/GHCR/Pages/Neon state (approved 2026-12-23).
+6. **Once billing is active:** follow "Deploy runbook" below (setup script, secrets, repo variables, Deploy workflow, measurements).
+7. Deploy `web/` to Cloudflare Pages after the Cloud Run URL exists (see "Cloudflare Pages"), then add the Pages URL to `ALLOWED_ORIGINS` and redeploy.
+8. D4: README update (live link, measurements).
+
+## Run locally (free)
+
+`.\scripts\dev.ps1` from `rag-system/` opens two windows: the API on http://localhost:8080 and the web page on http://localhost:5173 (opened in the browser). It uses `.env` as usual: OpenRouter key, Neon `dev` branch. The page shows a warm-up state for about 1 to 2 minutes while the models load. Stop it by closing both windows. A temporary public link to this local setup (e.g. for an interview) is possible with Cloudflare Tunnel; not set up.
+
+## Deploy runbook (once billing is active)
+
+Prepared files: `scripts/gcp-setup.sh` (one-time, idempotent Google Cloud setup), `.github/workflows/deploy.yml` (manual "Deploy" workflow), `scripts/measure.py` (latency measurements). Nothing has been run against Google Cloud yet.
+
+What the setup script creates, and why:
+
+| Resource | Permissions | Why |
+|---|---|---|
+| APIs: run, secretmanager, iam, iamcredentials, sts, cloudresourcemanager, billingbudgets | | Cloud Run, secrets, service accounts, keyless GitHub sign-in, project IAM, budget. Images live on GHCR, so no Artifact Registry |
+| Runtime account `rag-api-runtime` | `secretmanager.secretAccessor` on the two secrets only | The service reads its secrets and nothing else |
+| Deployer account `rag-api-deployer` | `run.admin` on the project; `iam.serviceAccountUser` on the runtime account only | Deploy and set public access (`run.developer` can't set the service's IAM policy, which `--allow-unauthenticated` needs); run revisions as the runtime account |
+| Workload Identity pool `github`, OIDC provider `github-oidc` | `iam.workloadIdentityUser` on the deployer for this repo | GitHub Actions signs in without JSON keys; the provider condition accepts only `imakshug/rag-system` on `refs/heads/main` |
+| Secrets `OPENROUTER_API_KEY`, `DATABASE_URL` | | Created empty; you add the values |
+| Budget `rag-demo-budget` (₹100, 50/90/100%) | | Only if no budget with that name exists |
+
+Repo variables the Deploy workflow reads (`gh variable set`, none secret): `GCP_PROJECT_ID`, `GCP_REGION`, `GCP_WIF_PROVIDER`, `GCP_DEPLOYER_SA`, `GCP_RUNTIME_SA`, `CLOUD_RUN_SERVICE`, `OPENROUTER_MODEL`, `ALLOWED_ORIGINS` (comma-separated; empty allows no browser origin), `USE_DATABASE_URL` (`true` only after the `DATABASE_URL` secret has a version; a secret with no version fails the deploy), optional `CLOUD_RUN_CPU` (default `1`) and `DEPLOY_ON_PUSH` (`true` also deploys every push to main; default off).
+
+Deploy settings: `--memory 2Gi --cpu 1 --cpu-boost --cpu-throttling --min-instances 0 --max-instances 1 --concurrency 4 --timeout 300`, public, HTTP startup probe on `/health` every 10 s for up to 240 s (start-up measured 14 to 74 s elsewhere). CPU 1 rather than 2: the free tier is 180,000 vCPU-seconds and 360,000 GiB-seconds a month; at 2 GiB memory both run out after 50 instance-hours with 1 vCPU, while 2 vCPU halves that to 25 hours. Reranker latency on 1 vCPU is **not measured**: if `/search` p95 or the time to answer is too slow, set `CLOUD_RUN_CPU=2`, redeploy and measure again.
+
+Steps:
+
+1. **User:** confirm billing is linked: `gcloud billing projects describe rag-demo-518606` shows `billingEnabled: true`.
+2. **User:** in Git Bash, from `rag-system/`: `bash scripts/gcp-setup.sh`. Re-running it is safe.
+3. **User:** add the OpenRouter key (rotated first, to-do item 5) with the `read -rs v && printf ...` line the script prints, so the value never appears in history or arguments. Add `DATABASE_URL` (Neon `production` branch; get it with `neon connection-string production` in your own terminal, never in chat) only once uploads ship. Then run the printed `gh variable set` commands.
+4. **User or Claude:** start the deploy: `gh workflow run deploy.yml --ref main`, then `gh run watch`. The job builds the image, pushes it to GHCR, deploys, checks `/health` and writes the URL to the job summary. **The first run fails at the deploy step** because a new GitHub package starts private: make `rag-system-api` public once (GitHub > Packages > rag-system-api > Package settings > Change visibility), then re-run.
+5. **Claude:** verify:
+   - `gcloud run services describe rag-api --region us-east1 --format="value(status.url)"`
+   - `curl -s <URL>/health` returns `{"status":"ok"}`
+   - `gcloud run services logs read rag-api --region us-east1 --limit 50` shows no out-of-memory or start-up errors
+6. **Claude:** after 15+ minutes with no traffic: `python scripts/measure.py <URL>` (add `--ask` for one paid `/ask` call). Paste the table into "Measurements" below and into PLAN.md. Check memory in Cloud Run > Metrics (container memory utilisation).
+7. **User:** Cloudflare Pages (below), then set `ALLOWED_ORIGINS` to the Pages URL and run step 4 again.
+8. **Both:** check billing reports after a few days: any charge above $0 is a kill criterion.
+
+Rollback:
+
+- Previous revision: `gcloud run revisions list --service rag-api --region us-east1`, then `gcloud run services update-traffic rag-api --region us-east1 --to-revisions <REVISION>=100`. Every image stays on GHCR, tagged by commit, so any earlier revision can be restored.
+- Take it offline: `gcloud run services delete rag-api --region us-east1` (no cost when deleted).
+
+Measurements: not taken yet.
+
+## Cloudflare Pages
+
+Connect the repo only after the Cloud Run URL exists: `VITE_API_URL` is baked in at build time, so an earlier build would publish a page that can't reach any API.
+
+1. Cloudflare dashboard > Workers & Pages > Create > Pages > Connect to Git, choose `imakshug/rag-system`.
+2. Build settings: framework preset none or Vite, root directory `web`, build command `npm run build`, output directory `dist`.
+3. Environment variable (Production and Preview): `VITE_API_URL` = the Cloud Run URL, no trailing slash. No keys here.
+4. Deploy, and note the `https://<project>.pages.dev` URL.
+5. `gh variable set ALLOWED_ORIGINS --body "https://<project>.pages.dev"` (comma-separate any extra origin, such as a custom domain), then redeploy the API: `gh workflow run deploy.yml --ref main`.
+6. Open the Pages URL; the first visit after idle waits for the cold start. Changing `VITE_API_URL` later needs a Pages rebuild.
+
+No Pages workflow: Cloudflare's Git integration builds every push and gives each pull request a preview. More detail in `web/README.md`.
 
 ## Known limitations and open items
 

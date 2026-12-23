@@ -66,54 +66,17 @@ def reciprocal_rank_fusion(
     return [(chunks[chunk_id], scores[chunk_id]) for chunk_id in order]
 
 
-class Retriever:
-    """Searches one opened index with one loaded embedder. Close it when done."""
+class HybridSearcher:
+    """The search pipeline over any chunk collection: vector, BM25 or hybrid, then optional
+    reranking. Subclasses supply `chunks` and the vector search `_vector`."""
 
     def __init__(
-        self,
-        index: ChunkIndex,
-        embedder: Embedder,
-        rrf_k: int = DEFAULT_RRF_K,
-        reranker_loader: Callable[[], Reranker] | None = None,
+        self, rrf_k: int = DEFAULT_RRF_K, reranker_loader: Callable[[], Reranker] | None = None
     ) -> None:
-        manifest = index.manifest
-        actual = (embedder.model_name, embedder.revision, embedder.dimension)
-        expected = (
-            manifest.embedding_model,
-            manifest.embedding_revision,
-            manifest.embedding_dimension,
-        )
-        if actual != expected:
-            raise IndexStoreError(
-                f"The embedder {actual} does not match the index {expected}. "
-                "Rebuild it with `python -m rag.ingest`."
-            )
         if rrf_k < 1:
             raise ValueError("rrf_k must be at least 1.")
-        self._index = index
-        self._embedder = embedder
         self._rrf_k = rrf_k
         self._reranker_loader = reranker_loader
-
-    @classmethod
-    def from_settings(cls, settings: Settings) -> Self:
-        """Load the configured model and open the index, checking it matches the documents."""
-        embedder = load_embedder(
-            settings.embedding_model,
-            settings.embedding_model_revision,
-            settings.embedding_batch_size,
-        )
-        index = open_index(settings.index_dir, current_spec(settings))
-        try:
-            return cls(
-                index,
-                embedder,
-                settings.rrf_k,
-                lambda: load_reranker(settings.reranker_model, settings.reranker_model_revision),
-            )
-        except BaseException:
-            index.close()
-            raise
 
     def search(
         self,
@@ -144,9 +107,6 @@ class Retriever:
             [self._vector(text, depth), self._bm25.search(text, depth)], self._rrf_k
         )[:k]
 
-    def _vector(self, text: str, k: int) -> list[tuple[Chunk, float]]:
-        return self._index.nearest(self._embedder.embed_query(text), k)
-
     @cached_property
     def _reranker(self) -> Reranker:
         if self._reranker_loader is None:
@@ -156,7 +116,63 @@ class Retriever:
     @cached_property
     def _bm25(self) -> BM25Index:
         # Built on first keyword search (about a second), then reused.
-        return BM25Index(self._index.chunks())
+        return BM25Index(self.chunks())
+
+    def _vector(self, text: str, k: int) -> list[tuple[Chunk, float]]:
+        raise NotImplementedError
+
+    def chunks(self) -> list[Chunk]:
+        raise NotImplementedError
+
+
+class Retriever(HybridSearcher):
+    """Searches one opened index with one loaded embedder. Close it when done."""
+
+    def __init__(
+        self,
+        index: ChunkIndex,
+        embedder: Embedder,
+        rrf_k: int = DEFAULT_RRF_K,
+        reranker_loader: Callable[[], Reranker] | None = None,
+    ) -> None:
+        manifest = index.manifest
+        actual = (embedder.model_name, embedder.revision, embedder.dimension)
+        expected = (
+            manifest.embedding_model,
+            manifest.embedding_revision,
+            manifest.embedding_dimension,
+        )
+        if actual != expected:
+            raise IndexStoreError(
+                f"The embedder {actual} does not match the index {expected}. "
+                "Rebuild it with `python -m rag.ingest`."
+            )
+        super().__init__(rrf_k, reranker_loader)
+        self._index = index
+        self._embedder = embedder
+
+    @classmethod
+    def from_settings(cls, settings: Settings) -> Self:
+        """Load the configured model and open the index, checking it matches the documents."""
+        embedder = load_embedder(
+            settings.embedding_model,
+            settings.embedding_model_revision,
+            settings.embedding_batch_size,
+        )
+        index = open_index(settings.index_dir, current_spec(settings))
+        try:
+            return cls(
+                index,
+                embedder,
+                settings.rrf_k,
+                lambda: load_reranker(settings.reranker_model, settings.reranker_model_revision),
+            )
+        except BaseException:
+            index.close()
+            raise
+
+    def _vector(self, text: str, k: int) -> list[tuple[Chunk, float]]:
+        return self._index.nearest(self._embedder.embed_query(text), k)
 
     def chunks(self) -> list[Chunk]:
         """Every indexed chunk, ordered by source and position."""

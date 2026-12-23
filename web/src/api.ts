@@ -26,15 +26,30 @@ export type AskResponse = {
   cost: number | null
 }
 
+export type UploadResponse = {
+  document_id: string
+  filename: string
+  chunks: number
+  pages: number | null
+}
+
 // Mirrors MAX_QUESTION_CHARS in rag/retrieve.py.
 export const MAX_QUESTION_CHARS = 1000
 export const SEARCH_K = 5
+// Mirror the limits in rag/parsing.py, rag/uploads.py and api/main.py (UPLOAD_LIMIT).
+export const UPLOAD_ACCEPT = '.pdf,.docx,.txt,.md'
+export const MAX_UPLOAD_MB = 10
+export const MAX_PDF_PAGES = 300
+export const MAX_UPLOAD_SECTIONS = 150 // MAX_UPLOAD_CHUNKS in rag/uploads.py
+export const UPLOADS_PER_HOUR = 5
 
 // Cloud Run scales to zero: a cold start holds the first request for 60 to 90 s,
 // so every timeout leaves room for one.
 export const HEALTH_TIMEOUT_MS = 30_000
 const SEARCH_TIMEOUT_MS = 100_000
 const ASK_TIMEOUT_MS = 120_000
+// Embedding runs on one CPU at upload; a long document can take a few minutes.
+const UPLOAD_TIMEOUT_MS = 300_000
 
 const BASE = (import.meta.env.VITE_API_URL ?? '').replace(/\/+$/, '')
 
@@ -83,7 +98,30 @@ export function errorMessage(status: number, detail: unknown, retryAfter: string
   }
 }
 
-async function request<T>(path: string, init: RequestInit, timeoutMs: number): Promise<T> {
+export function uploadErrorMessage(status: number, detail: unknown, retryAfter: string | null = null): string {
+  const text = detailText(detail)
+  switch (status) {
+    case 413:
+    case 415:
+    case 422:
+      return text ? `The file was not accepted: ${text}` : 'The file was not accepted.'
+    case 429: {
+      const mins = Math.ceil(Number(retryAfter) / 60)
+      return `Upload limit reached (${UPLOADS_PER_HOUR} per hour). Try again ${mins > 0 ? `in ${mins} min` : 'later'}.`
+    }
+    case 503:
+      return text || 'Uploads are unavailable right now.'
+    default:
+      return errorMessage(status, detail, retryAfter)
+  }
+}
+
+async function request<T>(
+  path: string,
+  init: RequestInit,
+  timeoutMs: number,
+  describe: typeof errorMessage = errorMessage,
+): Promise<T> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   let res: Response
@@ -99,7 +137,7 @@ async function request<T>(path: string, init: RequestInit, timeoutMs: number): P
   if (!res.ok) {
     const body: unknown = await res.json().catch(() => null)
     const detail = body && typeof body === 'object' && 'detail' in body ? body.detail : null
-    throw new ApiError(res.status, errorMessage(res.status, detail, res.headers.get('Retry-After')))
+    throw new ApiError(res.status, describe(res.status, detail, res.headers.get('Retry-After')))
   }
   return (await res.json()) as T
 }
@@ -108,15 +146,19 @@ export function health(): Promise<{ status: string }> {
   return request('/health', {}, HEALTH_TIMEOUT_MS)
 }
 
-export function search(q: string, k = SEARCH_K): Promise<SearchHit[]> {
+export function search(q: string, documentId?: string, k = SEARCH_K): Promise<SearchHit[]> {
   const params = new URLSearchParams({ q, k: String(k) })
+  if (documentId) params.set('document_id', documentId)
   return request(`/search?${params}`, {}, SEARCH_TIMEOUT_MS)
 }
 
-export function ask(question: string): Promise<AskResponse> {
-  return request(
-    '/ask',
-    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question }) },
-    ASK_TIMEOUT_MS,
-  )
+export function ask(question: string, documentId?: string): Promise<AskResponse> {
+  const body = JSON.stringify(documentId ? { question, document_id: documentId } : { question })
+  return request('/ask', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }, ASK_TIMEOUT_MS)
+}
+
+export function uploadDocument(file: File): Promise<UploadResponse> {
+  const form = new FormData()
+  form.append('file', file)
+  return request('/documents', { method: 'POST', body: form }, UPLOAD_TIMEOUT_MS, uploadErrorMessage)
 }

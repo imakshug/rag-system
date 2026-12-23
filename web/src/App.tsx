@@ -4,6 +4,8 @@ import { About } from './About'
 import { ApiError, MAX_QUESTION_CHARS, ask, health, search } from './api'
 import type { AskResponse, SearchHit } from './api'
 import { Answer, SearchResults } from './Results'
+import { DocumentPanel } from './Upload'
+import type { ActiveDocument } from './Upload'
 
 const REPO = 'https://github.com/imakshug/rag-system'
 const POLL_MS = 2_000
@@ -17,6 +19,31 @@ const EXAMPLES = [
   'Which extra package do I need to accept uploaded files?',
   "How do I turn on FastAPI's built-in rate limiter?",
 ]
+
+const DOC_KEY = 'rag.document'
+const EXPIRED = 'Your uploaded document has expired or was deleted. Questions now go to the FastAPI docs.'
+
+function loadDocument(): ActiveDocument | null {
+  try {
+    const raw = sessionStorage.getItem(DOC_KEY)
+    const doc: unknown = raw ? JSON.parse(raw) : null
+    if (doc && typeof doc === 'object' && 'id' in doc && 'filename' in doc && 'chunks' in doc) {
+      return doc as ActiveDocument
+    }
+  } catch {
+    // Corrupt or blocked storage: start with the FastAPI docs.
+  }
+  return null
+}
+
+function saveDocument(doc: ActiveDocument | null) {
+  try {
+    if (doc) sessionStorage.setItem(DOC_KEY, JSON.stringify(doc))
+    else sessionStorage.removeItem(DOC_KEY)
+  } catch {
+    // Storage blocked: the document stays active until the page is reloaded.
+  }
+}
 
 type Mode = 'ask' | 'search'
 
@@ -98,13 +125,13 @@ function ServerStatus({ server, retry }: { server: Server; retry: () => void }) 
   )
 }
 
-function Loading({ mode, since }: { mode: Mode; since: number }) {
+function Loading({ mode, since, source }: { mode: Mode; since: number; source: string }) {
   const elapsed = useElapsed(since)
   return (
     <div className="loading">
       <span className="spinner" aria-hidden="true" />
       <p>
-        {mode === 'ask' ? 'Searching the docs and writing an answer' : 'Searching the docs'}{' '}
+        {mode === 'ask' ? `Searching ${source} and writing an answer` : `Searching ${source}`}{' '}
         <span className="tabular">{elapsed} s</span>
       </p>
       {elapsed >= 20 && (
@@ -132,21 +159,40 @@ export default function App() {
   const [question, setQuestion] = useState('')
   const [mode, setMode] = useState<Mode>('ask')
   const [view, setView] = useState<View>({ kind: 'idle' })
+  const [doc, setDoc] = useState<ActiveDocument | null>(loadDocument)
   const latest = useRef(0) // ignores answers to questions that were replaced
   const queued = useRef<{ mode: Mode; q: string } | null>(null) // asked while warming up
 
-  const run = useCallback(async (m: Mode, q: string) => {
-    const id = ++latest.current
-    setView({ kind: 'loading', mode: m, q, since: Date.now() })
-    let next: View
-    try {
-      next = m === 'ask' ? { kind: 'answer', data: await ask(q) } : { kind: 'results', hits: await search(q) }
-    } catch (err) {
-      const error = err instanceof ApiError ? err : new ApiError(0, `Unexpected error: ${String(err)}`)
-      next = { kind: 'error', mode: m, q, error }
-    }
-    if (id === latest.current) setView(next)
+  const chooseDocument = useCallback((next: ActiveDocument | null) => {
+    saveDocument(next)
+    setDoc(next)
+    setView({ kind: 'idle' })
   }, [])
+
+  const run = useCallback(
+    async (m: Mode, q: string) => {
+      const id = ++latest.current
+      const docId = doc?.id
+      setView({ kind: 'loading', mode: m, q, since: Date.now() })
+      let next: View
+      try {
+        next =
+          m === 'ask'
+            ? { kind: 'answer', data: await ask(q, docId) }
+            : { kind: 'results', hits: await search(q, docId) }
+      } catch (err) {
+        let error = err instanceof ApiError ? err : new ApiError(0, `Unexpected error: ${String(err)}`)
+        if (docId && error.status === 404) {
+          saveDocument(null)
+          setDoc(null)
+          error = new ApiError(404, EXPIRED)
+        }
+        next = { kind: 'error', mode: m, q, error }
+      }
+      if (id === latest.current) setView(next)
+    },
+    [doc],
+  )
 
   const runQueued = useCallback(() => {
     const job = queued.current
@@ -183,6 +229,7 @@ export default function App() {
 
   const busy = view.kind === 'loading'
   const empty = question.trim() === ''
+  const source = doc ? doc.filename : 'the docs'
 
   return (
     <div className="page">
@@ -202,6 +249,13 @@ export default function App() {
         <div className="primary">
           <ServerStatus server={server} retry={retryServer} />
 
+          <DocumentPanel
+            active={doc}
+            onUploaded={chooseDocument}
+            onClear={() => chooseDocument(null)}
+            disabled={server.state !== 'ready' || busy}
+          />
+
           <form className="ask" onSubmit={onSubmit}>
             <fieldset className="modes">
               <legend className="visually-hidden">Mode</legend>
@@ -216,7 +270,7 @@ export default function App() {
             </fieldset>
 
             <label htmlFor="question" className="field-label">
-              Your question about FastAPI
+              {doc ? `Your question about ${doc.filename}` : 'Your question about FastAPI'}
             </label>
             <textarea
               id="question"
@@ -245,25 +299,33 @@ export default function App() {
             </p>
           </form>
 
-          <section className="examples" aria-labelledby="examples-title">
-            <h2 id="examples-title">Try an example</h2>
-            <ul>
-              {EXAMPLES.map((q) => (
-                <li key={q}>
-                  <button type="button" className="chip" onClick={() => pickExample(q)} disabled={busy}>
-                    {q}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </section>
+          {!doc && (
+            <section className="examples" aria-labelledby="examples-title">
+              <h2 id="examples-title">Try an example</h2>
+              <ul>
+                {EXAMPLES.map((q) => (
+                  <li key={q}>
+                    <button type="button" className="chip" onClick={() => pickExample(q)} disabled={busy}>
+                      {q}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
 
           <p className="visually-hidden" role="status" aria-live="polite">
             {statusText(server, view)}
           </p>
 
           <section className="output" aria-label="Result" aria-busy={busy}>
-            {view.kind === 'idle' && (
+            {view.kind === 'idle' && doc && (
+              <p className="empty">
+                Ask a question about {doc.filename}. Answers come only from that document, with sources. If it does
+                not cover the question, it says so.
+              </p>
+            )}
+            {view.kind === 'idle' && !doc && (
               <p className="empty">
                 Ask a question about FastAPI, or pick an example. Answers come only from the FastAPI docs, with
                 sources. If the docs do not cover it, it says so.
@@ -274,7 +336,7 @@ export default function App() {
                 Queued: &ldquo;{view.q}&rdquo;. It runs as soon as the server is ready.
               </p>
             )}
-            {view.kind === 'loading' && <Loading mode={view.mode} since={view.since} />}
+            {view.kind === 'loading' && <Loading mode={view.mode} since={view.since} source={source} />}
             {view.kind === 'answer' && <Answer data={view.data} />}
             {view.kind === 'results' && <SearchResults hits={view.hits} />}
             {view.kind === 'error' && (
@@ -286,7 +348,7 @@ export default function App() {
                   </button>
                   {view.mode === 'ask' && (
                     <button type="button" className="secondary" onClick={() => void run('search', view.q)}>
-                      Search the docs instead
+                      Search {source} instead
                     </button>
                   )}
                 </div>

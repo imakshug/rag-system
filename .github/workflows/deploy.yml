@@ -1,0 +1,105 @@
+name: Deploy
+
+# Builds the API image, pushes it to GitHub's container registry and deploys it to
+# Cloud Run, which pulls public ghcr.io images directly. Public GHCR storage is free;
+# Artifact Registry's free 0.5 GB would not hold the ~1 GB image.
+# Manual by default: a deploy can cost money, so it needs a deliberate trigger.
+# Pushes to main deploy only when the repo variable DEPLOY_ON_PUSH is "true".
+# Every setting comes from repo variables (see docs/DEPLOY.md); no secrets live here:
+# GitHub signs in to Google through Workload Identity Federation, and the API's own
+# secrets are read by Cloud Run from Secret Manager.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  id-token: write
+  packages: write
+
+# One deploy at a time; a second one waits instead of cancelling a deploy mid-way.
+concurrency:
+  group: deploy-cloud-run
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.event_name == 'workflow_dispatch' || vars.DEPLOY_ON_PUSH == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+      REGION: ${{ vars.GCP_REGION }}
+      SERVICE: ${{ vars.CLOUD_RUN_SERVICE }}
+      IMAGE: ghcr.io/imakshug/rag-system-api:${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOYER_SA }}
+
+      - uses: google-github-actions/setup-gcloud@v3
+
+      - name: Build the image
+        # The source label links the package to this repo on GitHub.
+        run: docker build --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" -t "$IMAGE" .
+
+      - name: Push the image
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker push "$IMAGE"
+
+      - name: Deploy to Cloud Run
+        env:
+          RUNTIME_SA: ${{ vars.GCP_RUNTIME_SA }}
+          ALLOWED_ORIGINS: ${{ vars.ALLOWED_ORIGINS }}
+          OPENROUTER_MODEL: ${{ vars.OPENROUTER_MODEL }}
+          USE_DATABASE_URL: ${{ vars.USE_DATABASE_URL }}
+          CPU: ${{ vars.CLOUD_RUN_CPU || '1' }}
+        run: |
+          secrets="OPENROUTER_API_KEY=OPENROUTER_API_KEY:latest"
+          # A secret with no version fails the deploy, so DATABASE_URL is opt-in.
+          if [ "$USE_DATABASE_URL" = "true" ]; then
+            secrets="$secrets,DATABASE_URL=DATABASE_URL:latest"
+          fi
+          # ALLOWED_ORIGINS holds commas, so the env-var list uses "|" as its delimiter.
+          # Startup probe: model load plus reranker warm-up took 14 to 74 s elsewhere;
+          # this allows up to 240 s (24 x 10 s) before the revision counts as failed.
+          # --min-instances 0 and --cpu-throttling (request-based billing) keep idle cost at $0.
+          gcloud run deploy "$SERVICE" \
+            --project "$PROJECT_ID" \
+            --region "$REGION" \
+            --image "$IMAGE" \
+            --service-account "$RUNTIME_SA" \
+            --allow-unauthenticated \
+            --memory 2Gi \
+            --cpu "$CPU" \
+            --cpu-boost \
+            --cpu-throttling \
+            --min-instances 0 \
+            --max-instances 1 \
+            --concurrency 4 \
+            --timeout 300 \
+            --startup-probe "httpGet.path=/health,httpGet.port=8080,periodSeconds=10,timeoutSeconds=5,failureThreshold=24" \
+            --set-secrets "$secrets" \
+            --set-env-vars "^|^ALLOWED_ORIGINS=$ALLOWED_ORIGINS|OPENROUTER_MODEL=$OPENROUTER_MODEL"
+
+      - name: Smoke test /health
+        run: |
+          url="$(gcloud run services describe "$SERVICE" --project "$PROJECT_ID" --region "$REGION" \
+            --format='value(status.url)')"
+          for _ in $(seq 1 30); do
+            if curl -fsS --max-time 30 "$url/health"; then
+              echo
+              echo "Deployed \`${{ github.sha }}\` to $url" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "$url/health did not answer within about 5 minutes."
+          exit 1

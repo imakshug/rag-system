@@ -96,3 +96,4 @@ evals/results/
 tmp/
 temp/
 *.swo
+.neon

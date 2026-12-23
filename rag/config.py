@@ -87,6 +87,8 @@ class Settings(BaseSettings):
 
     # HTTP API (api/): browser origins allowed to call it, comma-separated. Empty allows none.
     allowed_origins: str = ""
+    # Postgres for uploaded documents (e.g. a Neon pooled URL). Unset turns uploads off.
+    database_url: SecretStr | None = None
 
     @model_validator(mode="after")
     def _check_chunking(self) -> Self:

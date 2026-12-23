@@ -253,6 +253,31 @@ textarea {
   border-top: 1px solid var(--rule);
 }
 
+.upload {
+  display: grid;
+  gap: var(--s2);
+}
+
+.upload-row {
+  display: grid;
+  gap: var(--s1);
+}
+
+.active-doc {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s3);
+  padding: var(--s3);
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+}
+
+.active-doc p {
+  flex: 1;
+}
+
+.upload h2,
 .examples h2 {
   font-size: var(--text-sm);
   font-weight: 600;

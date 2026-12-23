@@ -1,6 +1,10 @@
 # Implementation plan
 
-Documentation Intelligence RAG: answers questions about the FastAPI documentation with citations, or says the documentation does not cover the question.
+Document assistant (RAG): upload any document (PDF, DOCX, TXT, MD, and images from D1c), get an automatic overview of what it is about, then chat with it. Every answer is cited, and it says so when the document does not cover the question. The FastAPI documentation is the built-in sample document and the evaluated corpus (Phases 1 to 11): the retrieval numbers below come from it.
+
+Product direction changed on 2026-12-23 from "FastAPI docs Q&A" to this. Order of the remaining work: D1b uploads, D1d overview and chat, D1c images, D3 deploy, D4 README. Live status and to-dos: [DEPLOY.md](DEPLOY.md).
+
+Model: `openai/gpt-6-luna` through OpenRouter (accepts text and images; about $0.0002 per answer). It is set by `OPENROUTER_MODEL`, so swapping models (e.g. a free one) needs no code change, but the answer quality numbers hold only for the model they were measured with.
 
 Build one phase at a time. After each phase: review the code, fix Critical and High findings, run the checks, then commit. Do not start a phase before the previous one is committed. About 21 hours in total, plus the interface and deployment.
 
@@ -22,7 +26,9 @@ Build one phase at a time. After each phase: review the code, fix Critical and H
 | — | Hosting check (after Phase 4), minimal deployment (after Phase 6) | — | Hosting check: code done, deployment pending |
 | — | Streamlit interface, README, final deployment | — | Interface, README and audit done ([audit](audit.md)); deployment pending |
 | D1 | FastAPI service, Dockerfile, CI image build | — | Done (`15245f4`, `d17d438`); live status in [DEPLOY.md](DEPLOY.md) |
-| D1b | Document uploads: ask questions about your own file | — | Planned; Postgres on Neon ([details](#deployment-and-uploads)) |
+| D1b | Document uploads: ask questions about your own file | — | Done 2026-12-23; Postgres on Neon ([details](#deployment-and-uploads)) |
+| D1d | Document assistant: automatic overview on upload (what it is, topics, summary, suggested questions, cited) and multi-turn chat (client-held history, follow-ups rewritten to standalone questions); FastAPI docs become the built-in sample | — | Approved 2026-12-23; runs first after D1b, then D1c ([details](DEPLOY.md#next-actions)) |
+| D1c | Image support: images in PDF/DOCX and image uploads described by the model (`openai/gpt-6-luna` accepts images), indexed as chunks, previews shown in citations | — | Approved 2026-12-23; starts after D1b is committed ([details](DEPLOY.md#next-actions)) |
 | D2 | React frontend (Vite, TypeScript) on Cloudflare Pages | — | Frontend done (`e7b4d2a`); Pages deploy waits for D3 |
 | D3 | Cloud Run deployment; measure cold start, p50/p95, memory | — | Blocked: Google Cloud billing under verification |
 | D4 | README: architecture diagram, live link, results | — | Planned |
@@ -395,7 +401,7 @@ uv run python -m evals.answers --mode hybrid --rerank        # real model calls
 
 - Streamlit interface: loading, empty, error and success states; models and index cached once per process, keyed by configuration
 - README: setup, architecture, results, limitations, rebuilding the index
-- Deployment (see `../docs/04-deployment.md` in the workspace): pinned dependencies, secrets in the host's settings, spending limit
+- Deployment (see [DEPLOY.md](DEPLOY.md)): pinned dependencies, secrets in the host's settings, spending limit
 - Final engineering audit with PASS, FAIL or NOT VERIFIED for each requirement
 
 ## Deployment and uploads

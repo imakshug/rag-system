@@ -42,7 +42,16 @@ async function askQuestion(q = 'How do path parameters work?') {
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
+  sessionStorage.clear()
 })
+
+const uploaded = { document_id: 'D'.repeat(22), filename: 'notes.md', chunks: 3, pages: null }
+
+async function uploadFile(name = 'notes.md') {
+  await screen.findByText('Server ready.')
+  const input = screen.getByLabelText('Upload a PDF, DOCX, TXT or MD file')
+  fireEvent.change(input, { target: { files: [new File(['# Notes'], name)] } })
+}
 
 describe('App', () => {
   it('shows the warm-up state until /health answers, then runs the queued question', async () => {
@@ -189,5 +198,72 @@ describe('App', () => {
     // [9] has no matching citation, so it stays plain text
     expect(body.querySelectorAll('a.cite')).toHaveLength(1)
     expect(body.textContent).toContain('[9]')
+  })
+
+  it('uploads a document, then sends its id with questions and searches', async () => {
+    const fetchMock = mockApi({
+      '/health': healthy,
+      '/documents': (_url, init) => {
+        expect(init?.method).toBe('POST')
+        expect((init!.body as FormData).get('file')).toBeInstanceOf(File)
+        return json(uploaded)
+      },
+      '/ask': (_url, init) => {
+        expect(JSON.parse(String(init?.body))).toEqual({ question: 'what?', document_id: uploaded.document_id })
+        return json(answer)
+      },
+      '/search': (url) => {
+        expect(url.searchParams.get('document_id')).toBe(uploaded.document_id)
+        return json([])
+      },
+    })
+    render(<App />)
+    await uploadFile()
+    expect(await screen.findByText('notes.md')).toBeTruthy()
+    expect(screen.getByText('(3 sections)')).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: 'Try an example' })).toBeNull()
+    expect(JSON.parse(sessionStorage.getItem('rag.document') ?? '{}').id).toBe(uploaded.document_id)
+
+    fireEvent.change(screen.getByLabelText('Your question about notes.md'), { target: { value: 'what?' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Ask' }))
+    await screen.findByRole('heading', { name: 'Answer' })
+    fireEvent.click(screen.getByLabelText('Search passages only'))
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }))
+    await screen.findByRole('heading', { name: 'No passages found' })
+    expect(fetchMock).toHaveBeenCalledTimes(4)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back to FastAPI docs' }))
+    expect(screen.getByLabelText('Your question about FastAPI')).toBeTruthy()
+    expect(sessionStorage.getItem('rag.document')).toBeNull()
+  })
+
+  it('keeps the document across a reload', async () => {
+    sessionStorage.setItem('rag.document', JSON.stringify({ id: uploaded.document_id, filename: 'kept.md', chunks: 2 }))
+    mockApi({ '/health': healthy })
+    render(<App />)
+    expect(await screen.findByLabelText('Your question about kept.md')).toBeTruthy()
+  })
+
+  it('shows the size limit message for a 413', async () => {
+    mockApi({ '/health': healthy, '/documents': () => json({ detail: 'The file is larger than 10 MB.' }, 413) })
+    render(<App />)
+    await uploadFile()
+    expect(await screen.findByText('The file was not accepted: The file is larger than 10 MB.')).toBeTruthy()
+    expect(screen.getByLabelText('Your question about FastAPI')).toBeTruthy()
+  })
+
+  it('returns to the FastAPI docs when the document has expired', async () => {
+    sessionStorage.setItem('rag.document', JSON.stringify({ id: uploaded.document_id, filename: 'old.md', chunks: 2 }))
+    mockApi({
+      '/health': healthy,
+      '/ask': () => json({ detail: 'This document was not found; it may have expired.' }, 404),
+    })
+    render(<App />)
+    await screen.findByText('Server ready.')
+    fireEvent.change(screen.getByLabelText('Your question about old.md'), { target: { value: 'q' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Ask' }))
+    expect(await screen.findByText(/has expired or was deleted/, { selector: 'p:not([role=status])' })).toBeTruthy()
+    expect(screen.getByLabelText('Your question about FastAPI')).toBeTruthy()
+    expect(sessionStorage.getItem('rag.document')).toBeNull()
   })
 })
