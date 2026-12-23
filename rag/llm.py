@@ -24,7 +24,7 @@ from rag.config import LLMCredentials, Settings
 
 API_URL = "https://openrouter.ai/api/v1/chat/completions"
 MAX_PROMPT_CHARS = 30_000  # about 7,500 tokens: the system prompt plus a few chunks
-MAX_OUTPUT_TOKENS = 700
+MAX_OUTPUT_TOKENS = 2_000  # the model's thinking counts too; at 700 it could leave no answer
 RETRY_DELAYS = (1.0, 2.0)  # at most two retries, increasing delay
 RETRYABLE_STATUS = frozenset({408, 409, 429, 500, 502, 503, 504})
 

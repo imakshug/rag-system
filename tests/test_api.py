@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import threading
 import time
 from collections.abc import AsyncGenerator, Callable, Iterator
@@ -318,3 +319,23 @@ def test_an_unexpected_error_is_a_json_500_the_browser_can_read(path: str) -> No
     assert response.status_code == 500
     assert response.json() == {"detail": "Something went wrong on the server."}
     assert response.headers["access-control-allow-origin"] == "https://ui.example"
+
+
+@pytest.mark.parametrize(
+    ("url", "logged"),
+    [
+        ("/search?q=my%20secret&document_id=AAAAAAAAAAAAAAAAAAAAAA", "/search"),
+        ("/documents/AAAAAAAAAAAAAAAAAAAAAA", "/documents/{id}"),
+        ("/documents/AAAAAAAAAAAAAAAAAAAAAA/images/2", "/documents/{id}/images/2"),
+        ("/documents", "/documents"),
+        ("/health", "/health"),
+    ],
+)
+def test_access_log_has_no_questions_or_document_ids(
+    client: TestClient, caplog: pytest.LogCaptureFixture, url: str, logged: str
+) -> None:
+    access = logging.getLogger("uvicorn.access")
+    # As uvicorn itself logs a request.
+    with caplog.at_level(logging.INFO, "uvicorn.access"):
+        access.info('%s - "%s %s HTTP/%s" %d', "127.0.0.1:5", "GET", url, "1.1", 200)
+    assert caplog.messages == [f'127.0.0.1:5 - "GET {logged} HTTP/1.1" 200']

@@ -9,6 +9,7 @@ OpenRouter credentials /ask answers 503 and /search still works.
 import asyncio
 import json
 import logging
+import re
 import threading
 import time
 from collections import deque
@@ -325,6 +326,21 @@ def _error(status: int) -> Callable[[Request, Exception], JSONResponse]:
     return lambda _request, err: JSONResponse({"detail": str(err)}, status_code=status)
 
 
+class _PrivateUrls(logging.Filter):
+    """Keeps questions and document IDs out of uvicorn's access log: an ID is the only
+    thing that protects a document."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple) and len(record.args) == 5:
+            client, method, url, *rest = record.args
+            path = re.sub(r"(?<=/documents/)[^/]+", "{id}", str(url).split("?")[0])
+            record.args = (client, method, path, *rest)
+        return True
+
+
+_private_urls = _PrivateUrls()  # one instance, so a logger never gets it twice
+
+
 class _UnexpectedErrors:
     """Answers an unforeseen error with JSON and status 500.
 
@@ -420,6 +436,7 @@ def create_app(
     logging.basicConfig(format="%(levelname)s %(name)s %(message)s")
     for name in ("api", "rag"):
         logging.getLogger(name).setLevel(logging.INFO)
+    logging.getLogger("uvicorn.access").addFilter(_private_urls)
     services: list[Services] = []  # filled once at start-up, shared by every request
     ask_limiter = RateLimiter(ASK_LIMIT, WINDOW_SECONDS)
     search_limiter = RateLimiter(SEARCH_LIMIT, WINDOW_SECONDS)

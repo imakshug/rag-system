@@ -37,7 +37,7 @@ Checked 2026-12-23 against the working tree. "Claude" means it can be done in co
 | Python dependency audit | `pip-audit`: advisories on chromadb 1.5.9, orjson 3.13.0, pillow 13.0.0; all are the newest releases, so no fix to install yet. Chroma runs embedded, not as a server; pillow now decodes uploaded images (limited to PNG, JPEG, WEBP, GIF and BMP, with a pixel cap), so re-check its advisories before going public. Not in CI |
 | Evals | FastAPI corpus, and a small upload set (`evals/uploads/`, run by hand); no images in it |
 | Prompt injection | Unit tests for fencing; two planted instructions in the upload set, not obeyed in one live run of 40 questions. No wider attack test |
-| Logging | Server logs only. One line per question and search with the seconds each step took. **Open:** uvicorn's access log still records the full `/search` URL, with the question and the document ID; fix before going public |
+| Logging | Server logs only. One line per question and search with the seconds each step took. The access log leaves out questions and document IDs. **Open:** Cloud Run's own request log keeps full URLs; exclude it at deploy (`docs/DEPLOY.md`) |
 | Loading, empty and error states | In the UI; no custom 404 page |
 | Accessibility | Labels, keyboard, reduced motion; no audit |
 | Performance monitoring | `scripts/measure.py`, run by hand |

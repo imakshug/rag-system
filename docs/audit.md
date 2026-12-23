@@ -28,7 +28,7 @@ Checks run: `uv run pytest` (281 passed, 1 skipped), `ruff check .`, `ruff forma
 | Prompt injection: document text treated as data | PARTIAL | Source fences defused and uncited claims rejected (tests); no adversarial test against the real model |
 | Per-claim grounding | PARTIAL | Citations are checked per answer; 2 of 14 reviewed answers added a small unsupported detail |
 | Models loaded once | PASS | `lru_cache` loaders and `st.cache_resource`; reranker load-once test |
-| Bounded inputs and outputs | PASS | Question 1,000 characters, k 1-50, rerank 50 candidates, prompt 30,000 characters, 700 output tokens |
+| Bounded inputs and outputs | PASS | Question 1,000 characters, k 1-50, rerank 50 candidates, prompt 30,000 characters, 2,000 output tokens |
 | Latency measured | PASS | p50/p95 in every table; answer p50 9.5 s with reranking |
 | Memory measured | PARTIAL | Windows working set: 623 MB vector only, 867 MB (peak 951 MB) with BM25 and the reranker. Hosted memory NOT VERIFIED |
 | Dataset and answer review checked by a person | NOT VERIFIED | Both written by the assistant |

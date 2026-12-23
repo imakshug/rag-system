@@ -163,6 +163,16 @@ Works locally. Two Cloud Run limits have to be solved first; nothing is chosen y
 
 Reading speed on 1 vCPU was measured at 0.75 s per section elsewhere: a 300-page book would take about 7 minutes, a 1,000-page one about 25.
 
+## Before going public: Cloud Run request logs
+
+The API keeps questions and document IDs out of its own access log, but Cloud Run writes a separate request log with full URLs, and an ID is all it takes to open a document. Exclude that log (not run yet, needs the project's logging admin role):
+
+```bash
+gcloud logging sinks update _Default --project "$PROJECT_ID" --add-exclusion='name=private-urls,filter=resource.type="cloud_run_revision" AND log_id("run.googleapis.com/requests")'
+```
+
+Afterwards, check in Logs Explorer that a new `/search` request does not appear.
+
 ## Known limitations and open items
 
 - Reading jobs are held in memory: a restart loses the ones in progress and the page asks for the file again. Finished documents are in Postgres.
