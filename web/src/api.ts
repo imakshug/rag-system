@@ -1,0 +1,122 @@
+// Typed client for the FastAPI service in api/main.py. Types mirror its Pydantic models.
+
+export type SearchHit = {
+  id: string
+  source: string
+  heading: string
+  text: string
+  score: number
+  method: string
+}
+
+export type Citation = {
+  n: number
+  id: string
+  source: string
+  heading: string
+  text: string
+}
+
+export type AskResponse = {
+  text: string // contains [n] markers that match citations[].n
+  found: boolean
+  citations: Citation[]
+  tokens: number
+  seconds: number
+  cost: number | null
+}
+
+// Mirrors MAX_QUESTION_CHARS in rag/retrieve.py.
+export const MAX_QUESTION_CHARS = 1000
+export const SEARCH_K = 5
+
+// Cloud Run scales to zero: a cold start holds the first request for 60 to 90 s,
+// so every timeout leaves room for one.
+export const HEALTH_TIMEOUT_MS = 30_000
+const SEARCH_TIMEOUT_MS = 100_000
+const ASK_TIMEOUT_MS = 120_000
+
+const BASE = (import.meta.env.VITE_API_URL ?? '').replace(/\/+$/, '')
+
+// status 0: the request never got an HTTP answer (network failure or timeout).
+export class ApiError extends Error {
+  readonly status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+  }
+}
+
+type ValidationItem = { loc?: (string | number)[]; msg?: string }
+
+function detailText(detail: unknown): string {
+  if (typeof detail === 'string') return detail
+  // FastAPI's own 422: a list of {loc, msg, type}
+  if (Array.isArray(detail)) {
+    return detail
+      .map((d: ValidationItem) => {
+        const field = d.loc?.filter((p) => p !== 'body' && p !== 'query').join('.')
+        return field ? `${field}: ${d.msg ?? 'invalid'}` : (d.msg ?? 'invalid')
+      })
+      .join('; ')
+  }
+  return ''
+}
+
+export function errorMessage(status: number, detail: unknown, retryAfter: string | null = null): string {
+  const text = detailText(detail)
+  switch (status) {
+    case 422:
+      return text ? `The question was not accepted: ${text}` : 'The question was not accepted.'
+    case 429: {
+      const secs = Number(retryAfter)
+      const wait = retryAfter && secs > 0 ? `in ${secs} s` : 'in a minute'
+      return `Too many requests in the last minute. Try again ${wait}.`
+    }
+    case 502:
+      return `The model provider failed to write an answer. ${text || 'Try again in a moment.'}`
+    case 503:
+      return text || 'This service is unavailable right now.'
+    default:
+      return `The server returned an error (HTTP ${status}).${text ? ` ${text}` : ''}`
+  }
+}
+
+async function request<T>(path: string, init: RequestInit, timeoutMs: number): Promise<T> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  let res: Response
+  try {
+    res = await fetch(BASE + path, { ...init, signal: controller.signal })
+  } catch {
+    throw controller.signal.aborted
+      ? new ApiError(0, `The server did not answer within ${timeoutMs / 1000} s. Try again.`)
+      : new ApiError(0, 'Could not reach the server. Check your connection and try again.')
+  } finally {
+    clearTimeout(timer)
+  }
+  if (!res.ok) {
+    const body: unknown = await res.json().catch(() => null)
+    const detail = body && typeof body === 'object' && 'detail' in body ? body.detail : null
+    throw new ApiError(res.status, errorMessage(res.status, detail, res.headers.get('Retry-After')))
+  }
+  return (await res.json()) as T
+}
+
+export function health(): Promise<{ status: string }> {
+  return request('/health', {}, HEALTH_TIMEOUT_MS)
+}
+
+export function search(q: string, k = SEARCH_K): Promise<SearchHit[]> {
+  const params = new URLSearchParams({ q, k: String(k) })
+  return request(`/search?${params}`, {}, SEARCH_TIMEOUT_MS)
+}
+
+export function ask(question: string): Promise<AskResponse> {
+  return request(
+    '/ask',
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question }) },
+    ASK_TIMEOUT_MS,
+  )
+}
