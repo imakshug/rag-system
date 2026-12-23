@@ -44,11 +44,18 @@ class FakeDocumentStore:
 
     def __init__(self) -> None:
         self.documents: dict[str, tuple[str, datetime, list[StoredChunk]]] = {}
+        self.overviews: dict[str, str | None] = {}
 
     def add(
-        self, document_id: str, filename: str, chunks: Sequence[StoredChunk], now: datetime
+        self,
+        document_id: str,
+        filename: str,
+        chunks: Sequence[StoredChunk],
+        now: datetime,
+        overview: str | None = None,
     ) -> None:
         assert document_id not in self.documents
+        self.overviews[document_id] = overview
         self.documents[document_id] = (filename, now, list(chunks))
 
     def open(self, document_id: str, now: datetime, cutoff: datetime) -> StoredDocument | None:

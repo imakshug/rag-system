@@ -1,27 +1,28 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent } from 'react'
-import { About } from './About'
-import { ApiError, MAX_QUESTION_CHARS, ask, health, search } from './api'
-import type { AskResponse, SearchHit } from './api'
+import {
+  ApiError,
+  MAX_HISTORY_ANSWER_CHARS,
+  MAX_HISTORY_TURNS,
+  MAX_QUESTION_CHARS,
+  ask,
+  health,
+  search,
+} from './api'
+import type { AskResponse, SearchHit, Turn } from './api'
+import { OverviewPanel } from './Overview'
 import { Answer, SearchResults } from './Results'
-import { DocumentPanel } from './Upload'
-import type { ActiveDocument } from './Upload'
+import { DropZone, Icon, UploadStatus } from './Upload'
+import { useUpload } from './useUpload'
+import type { ActiveDocument } from './useUpload'
 
 const REPO = 'https://github.com/imakshug/rag-system'
 const POLL_MS = 2_000
 const WARMUP_EXPECTED_S = 90
 const WARMUP_LIMIT_MS = 180_000
 
-// From evals/questions.jsonl and evals/unanswerable.jsonl; the last one shows a refusal.
-const EXAMPLES = [
-  'How do I put a variable piece of the URL into my function?',
-  'Can I let any website call my API by using a wildcard?',
-  'Which extra package do I need to accept uploaded files?',
-  "How do I turn on FastAPI's built-in rate limiter?",
-]
-
 const DOC_KEY = 'rag.document'
-const EXPIRED = 'Your uploaded document has expired or was deleted. Questions now go to the FastAPI docs.'
+const EXPIRED = 'Your document has expired or was deleted. Upload it again.'
 
 function loadDocument(): ActiveDocument | null {
   try {
@@ -49,13 +50,50 @@ type Mode = 'ask' | 'search'
 
 type Server = { state: 'warming'; since: number } | { state: 'ready' } | { state: 'down'; message: string }
 
-type View =
-  | { kind: 'idle' }
-  | { kind: 'queued'; mode: Mode; q: string }
-  | { kind: 'loading'; mode: Mode; q: string; since: number }
+type Job = { id: number; mode: Mode; q: string; docId?: string; history: Turn[] }
+
+// One exchange in the chat thread.
+type Entry = { id: number; mode: Mode; q: string; docId?: string } & (
+  | { kind: 'queued' }
+  | { kind: 'loading'; since: number }
   | { kind: 'answer'; data: AskResponse }
   | { kind: 'results'; hits: SearchHit[] }
-  | { kind: 'error'; mode: Mode; q: string; error: ApiError }
+  | { kind: 'error'; error: ApiError }
+)
+
+const CHAT_KEY = 'rag.chat'
+const STORED_ENTRIES = 20
+
+function loadThread(): Entry[] {
+  try {
+    const stored: unknown = JSON.parse(sessionStorage.getItem(CHAT_KEY) ?? '[]')
+    if (Array.isArray(stored)) return stored.filter((e) => e?.docId && (e.kind === 'answer' || e.kind === 'results')) as Entry[]
+  } catch {
+    // Corrupt or blocked storage: start a new chat.
+  }
+  return []
+}
+
+function saveThread(entries: Entry[]) {
+  try {
+    const done = entries.filter((e) => e.kind === 'answer' || e.kind === 'results')
+    sessionStorage.setItem(CHAT_KEY, JSON.stringify(done.slice(-STORED_ENTRIES)))
+  } catch {
+    // Storage blocked or full: the chat lasts until the page is reloaded.
+  }
+}
+
+// The answered turns about the same document that came before entry `id`.
+function historyBefore(entries: Entry[], id: number, docId?: string): Turn[] {
+  return entries
+    .flatMap((e) =>
+      e.kind === 'answer' && e.id < id && e.docId === docId
+        ? // Cut by code point, so a surrogate pair is never split.
+          [{ question: e.q, answer: Array.from(e.data.text).slice(0, MAX_HISTORY_ANSWER_CHARS).join('') }]
+        : [],
+    )
+    .slice(-MAX_HISTORY_TURNS)
+}
 
 function useElapsed(since: number | null): number {
   const [now, setNow] = useState(Date.now)
@@ -143,221 +181,243 @@ function Loading({ mode, since, source }: { mode: Mode; since: number; source: s
   )
 }
 
-function statusText(server: Server, view: View): string {
-  if (view.kind === 'loading') return view.mode === 'ask' ? 'Writing an answer.' : 'Searching.'
-  if (view.kind === 'queued') return 'Question queued until the server is ready.'
-  if (view.kind === 'answer') {
-    return view.data.found ? `Answer ready, ${view.data.citations.length} sources.` : 'Not in the docs.'
+function statusText(server: Server, last: Entry | undefined): string {
+  if (last?.kind === 'loading') return last.mode === 'ask' ? 'Writing an answer.' : 'Searching.'
+  if (last?.kind === 'queued') return 'Question queued until the server is ready.'
+  if (last?.kind === 'answer') {
+    if (last.data.found) return `Answer ready, ${last.data.citations.length} sources.`
+    return 'Not in the document.'
   }
-  if (view.kind === 'results') return `${view.hits.length} passages found.`
-  if (view.kind === 'error') return view.error.message
+  if (last?.kind === 'results') return `${last.hits.length} passages found.`
+  if (last?.kind === 'error') return last.error.message
   if (server.state === 'ready') return 'Server ready.'
   return server.state === 'warming' ? 'Warming up the server.' : 'The server did not start.'
 }
 
 export default function App() {
   const [question, setQuestion] = useState('')
-  const [mode, setMode] = useState<Mode>('ask')
-  const [view, setView] = useState<View>({ kind: 'idle' })
+  const [entries, setEntries] = useState<Entry[]>(loadThread)
   const [doc, setDoc] = useState<ActiveDocument | null>(loadDocument)
-  const latest = useRef(0) // ignores answers to questions that were replaced
-  const queued = useRef<{ mode: Mode; q: string } | null>(null) // asked while warming up
+  const nextId = useRef(Math.max(0, ...entries.map((e) => e.id)) + 1)
+  const queued = useRef<Job | null>(null) // asked while warming up
+  const lastTurn = useRef<HTMLDivElement>(null)
 
-  const chooseDocument = useCallback((next: ActiveDocument | null) => {
-    saveDocument(next)
-    setDoc(next)
-    setView({ kind: 'idle' })
+  useEffect(() => saveThread(entries), [entries])
+
+  const newChat = useCallback(() => {
+    queued.current = null
+    setEntries([])
   }, [])
 
-  const run = useCallback(
-    async (m: Mode, q: string) => {
-      const id = ++latest.current
-      const docId = doc?.id
-      setView({ kind: 'loading', mode: m, q, since: Date.now() })
-      let next: View
-      try {
-        next =
-          m === 'ask'
-            ? { kind: 'answer', data: await ask(q, docId) }
-            : { kind: 'results', hits: await search(q, docId) }
-      } catch (err) {
-        let error = err instanceof ApiError ? err : new ApiError(0, `Unexpected error: ${String(err)}`)
-        if (docId && error.status === 404) {
-          saveDocument(null)
-          setDoc(null)
-          error = new ApiError(404, EXPIRED)
-        }
-        next = { kind: 'error', mode: m, q, error }
-      }
-      if (id === latest.current) setView(next)
+  const chooseDocument = useCallback(
+    (next: ActiveDocument | null) => {
+      saveDocument(next)
+      setDoc(next)
+      newChat()
     },
-    [doc],
+    [newChat],
   )
+
+  const run = useCallback(async ({ id, mode: m, q, docId, history }: Job) => {
+    const base = { id, mode: m, q, docId }
+    const loading: Entry = { ...base, kind: 'loading', since: Date.now() }
+    setEntries((all) =>
+      all.some((e) => e.id === id) ? all.map((e) => (e.id === id ? loading : e)) : [...all, loading],
+    )
+    let next: Entry
+    try {
+      next =
+        m === 'ask'
+          ? { ...base, kind: 'answer', data: await ask(q, docId, history) }
+          : { ...base, kind: 'results', hits: await search(q, docId) }
+    } catch (err) {
+      let error = err instanceof ApiError ? err : new ApiError(0, `Unexpected error: ${String(err)}`)
+      if (docId && error.status === 404) {
+        setDoc((current) => {
+          if (current?.id !== docId) return current
+          saveDocument(null)
+          return null
+        })
+        error = new ApiError(404, EXPIRED)
+      }
+      next = { ...base, kind: 'error', error }
+    }
+    // Only replaces: an answer that arrives after "New chat" is dropped.
+    setEntries((all) => all.map((e) => (e.id === id ? next : e)))
+  }, [])
 
   const runQueued = useCallback(() => {
     const job = queued.current
     queued.current = null
-    if (job) void run(job.mode, job.q)
+    if (job) void run(job)
   }, [run])
   const [server, retryServer] = useServer(runQueued)
 
+  const last = entries.at(-1)
+  const busy = entries.some((e) => e.kind === 'loading')
+
+  // Bring a new question, then its answer, into view.
+  useEffect(() => {
+    lastTurn.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [last?.id, last?.kind])
+
   function submit(m: Mode, text: string) {
     const q = text.trim()
-    if (!q) return
+    if (!q || busy || !doc) return
+    const id = nextId.current++
+    const job: Job = { id, mode: m, q, docId: doc.id, history: historyBefore(entries, id, doc.id) }
+    setQuestion('')
     if (server.state === 'warming') {
-      queued.current = { mode: m, q }
-      setView({ kind: 'queued', mode: m, q })
-    } else void run(m, q)
+      queued.current = job
+      // Only the latest question waits for the server.
+      setEntries((all) => [...all.filter((e) => e.kind !== 'queued'), { id, mode: m, q, docId: doc?.id, kind: 'queued' }])
+    } else void run(job)
+  }
+
+  // Runs a failed question again in place, against the document that is active now.
+  function retry(entry: Entry, m: Mode) {
+    void run({ id: entry.id, mode: m, q: entry.q, docId: doc?.id, history: historyBefore(entries, entry.id, doc?.id) })
   }
 
   function onSubmit(e: FormEvent) {
     e.preventDefault()
-    submit(mode, question)
+    submit('ask', question)
   }
 
   function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault()
-      submit(mode, question)
+      submit('ask', question)
     }
   }
 
-  function pickExample(q: string) {
-    setQuestion(q)
-    submit(mode, q)
+  const empty = question.trim() === ''
+  const ready = server.state === 'ready'
+  const upload = useUpload(chooseDocument, !ready || busy)
+  async function deleteActive({ id, filename }: ActiveDocument) {
+    if (!window.confirm(`Delete ${filename}? This also clears the chat about it.`)) return
+    if (await upload.remove(id)) chooseDocument(null)
   }
 
-  const busy = view.kind === 'loading'
-  const empty = question.trim() === ''
-  const source = doc ? doc.filename : 'the docs'
+  const label = doc ? `Your question about ${doc.filename}` : 'Upload a document to ask a question'
 
   return (
-    <div className="page">
-      <header className="masthead">
-        <h1>FastAPI docs assistant</h1>
-        <p className="lede">
-          Answers questions from the FastAPI documentation with cited sources, and says so when the docs do not
-          cover it.
-        </p>
-        <nav aria-label="Project links">
-          <a href={REPO}>Source on GitHub</a>
-          <a href={`${REPO}/blob/main/docs/architecture.html`}>Architecture</a>
-        </nav>
+    <div className="app">
+      <header className="sidebar">
+        <h1>Document assistant</h1>
+        <button type="button" className="side" onClick={newChat} disabled={entries.length === 0}>
+          <Icon name="plus" />
+          New chat
+        </button>
+        <button type="button" className="side" onClick={upload.pick} disabled={upload.off}>
+          <Icon name="upload" />
+          Upload document
+        </button>
+        <div className="current">
+          {doc && (
+            <>
+              <h2>Chatting with</h2>
+              <p>
+                <strong>{doc.filename}</strong> <span className="small">({doc.chunks} sections)</span>
+              </p>
+              <button type="button" className="link" onClick={() => void deleteActive(doc)} disabled={upload.off}>
+                Delete document
+              </button>
+            </>
+          )}
+        </div>
+        <a className="repo small" href={REPO}>
+          Source on GitHub
+        </a>
       </header>
 
-      <main className="layout">
-        <div className="primary">
-          <ServerStatus server={server} retry={retryServer} />
+      <main className="chat">
+        <div className="scroll">
+          <div className="column">
+            <ServerStatus server={server} retry={retryServer} />
 
-          <DocumentPanel
-            active={doc}
-            onUploaded={chooseDocument}
-            onClear={() => chooseDocument(null)}
-            disabled={server.state !== 'ready' || busy}
-          />
+            {!doc && entries.length === 0 && (
+              <div className="welcome">
+                <h2>What do you want to read?</h2>
+                <p className="small">Upload a document and ask about it. Every answer shows its sources.</p>
+                <DropZone upload={upload} />
+              </div>
+            )}
 
+            {doc && <OverviewPanel overview={doc.overview} onAsk={(q) => submit('ask', q)} disabled={busy || !ready} />}
+
+            <p className="visually-hidden" role="status" aria-live="polite">
+              {statusText(server, last)}
+            </p>
+
+            <section className="thread" aria-label="Conversation" aria-busy={busy}>
+            {entries.map((entry) => (
+              <div key={entry.id} className="turn" ref={entry === last ? lastTurn : undefined}>
+                <p className="turn-question">
+                  <span className="visually-hidden">You asked: </span>
+                  {entry.q}
+                </p>
+                {entry.kind === 'queued' && (
+                  <p className="empty">
+                    Queued: &ldquo;{entry.q}&rdquo;. It runs as soon as the server is ready.
+                  </p>
+                )}
+                {entry.kind === 'loading' && (
+                  <Loading mode={entry.mode} since={entry.since} source="the document" />
+                )}
+                {entry.kind === 'answer' && (
+                  <Answer data={entry.data} prefix={`t${entry.id}`} />
+                )}
+                {entry.kind === 'results' && <SearchResults hits={entry.hits} />}
+                {entry.kind === 'error' && (
+                  <div className="banner error">
+                    <p>{entry.error.message}</p>
+                    {doc && (
+                    <div className="actions">
+                      <button type="button" onClick={() => retry(entry, entry.mode)} disabled={busy}>
+                        Try again
+                      </button>
+                      {entry.mode === 'ask' && (
+                        <button type="button" className="secondary" onClick={() => retry(entry, 'search')} disabled={busy}>
+                          Search the document instead
+                        </button>
+                      )}
+                    </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            ))}
+            </section>
+          </div>
+        </div>
+
+        <div className="composer column">
+          <UploadStatus upload={upload} />
           <form className="ask" onSubmit={onSubmit}>
-            <fieldset className="modes">
-              <legend className="visually-hidden">Mode</legend>
-              <label>
-                <input type="radio" name="mode" checked={mode === 'ask'} onChange={() => setMode('ask')} />
-                Answer with sources
-              </label>
-              <label>
-                <input type="radio" name="mode" checked={mode === 'search'} onChange={() => setMode('search')} />
-                Search passages only
-              </label>
-            </fieldset>
-
-            <label htmlFor="question" className="field-label">
-              {doc ? `Your question about ${doc.filename}` : 'Your question about FastAPI'}
+            <button type="button" className="icon-button" onClick={upload.pick} disabled={upload.off} aria-label="Attach a document">
+              <Icon name="clip" />
+            </button>
+            <label htmlFor="question" className="visually-hidden">
+              {label}
             </label>
             <textarea
               id="question"
-              rows={3}
+              rows={1}
               value={question}
+              disabled={!doc}
               maxLength={MAX_QUESTION_CHARS}
               onChange={(e) => setQuestion(e.target.value)}
               onKeyDown={onKeyDown}
-              aria-describedby="question-help question-count"
-              placeholder="How do I declare a query parameter with a default value?"
+              placeholder={doc ? `Ask about ${doc.filename}` : 'Upload a document to start'}
             />
-            <div className="form-row">
-              <p id="question-help" className="small">
-                Enter to send, Shift+Enter for a new line.
-              </p>
-              <p id="question-count" className="small tabular">
-                {question.length} / {MAX_QUESTION_CHARS}
-              </p>
-              <button type="submit" disabled={empty || busy}>
-                {mode === 'ask' ? 'Ask' : 'Search'}
-              </button>
-            </div>
-            <p className="privacy small">
-              In answer mode your question is sent to OpenRouter, a third-party model provider. Do not include
-              personal information. Search mode stays on this server.
-            </p>
+            <button type="submit" className="send" disabled={empty || busy || !doc} aria-label="Ask">
+              <Icon name="send" />
+            </button>
           </form>
-
-          {!doc && (
-            <section className="examples" aria-labelledby="examples-title">
-              <h2 id="examples-title">Try an example</h2>
-              <ul>
-                {EXAMPLES.map((q) => (
-                  <li key={q}>
-                    <button type="button" className="chip" onClick={() => pickExample(q)} disabled={busy}>
-                      {q}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
-
-          <p className="visually-hidden" role="status" aria-live="polite">
-            {statusText(server, view)}
-          </p>
-
-          <section className="output" aria-label="Result" aria-busy={busy}>
-            {view.kind === 'idle' && doc && (
-              <p className="empty">
-                Ask a question about {doc.filename}. Answers come only from that document, with sources. If it does
-                not cover the question, it says so.
-              </p>
-            )}
-            {view.kind === 'idle' && !doc && (
-              <p className="empty">
-                Ask a question about FastAPI, or pick an example. Answers come only from the FastAPI docs, with
-                sources. If the docs do not cover it, it says so.
-              </p>
-            )}
-            {view.kind === 'queued' && (
-              <p className="empty">
-                Queued: &ldquo;{view.q}&rdquo;. It runs as soon as the server is ready.
-              </p>
-            )}
-            {view.kind === 'loading' && <Loading mode={view.mode} since={view.since} source={source} />}
-            {view.kind === 'answer' && <Answer data={view.data} />}
-            {view.kind === 'results' && <SearchResults hits={view.hits} />}
-            {view.kind === 'error' && (
-              <div className="banner error">
-                <p>{view.error.message}</p>
-                <div className="actions">
-                  <button type="button" onClick={() => void run(view.mode, view.q)}>
-                    Try again
-                  </button>
-                  {view.mode === 'ask' && (
-                    <button type="button" className="secondary" onClick={() => void run('search', view.q)}>
-                      Search {source} instead
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-          </section>
+          {upload.field}
+          <p className="privacy">Questions and document passages are sent to OpenRouter. Don&rsquo;t share anything confidential.</p>
         </div>
-
-        <About />
       </main>
     </div>
   )

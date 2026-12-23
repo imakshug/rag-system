@@ -6,6 +6,7 @@ increasing delay; permanent errors (bad key, bad request) fail at once. Errors n
 contain the key or the prompt.
 """
 
+import http.client
 import json
 import logging
 import time
@@ -131,7 +132,8 @@ class OpenRouterClient:
     def _attempt(self, headers: dict[str, str], body: bytes) -> dict[str, Any]:
         try:
             status, raw = self._post(API_URL, headers, body, self._timeout)
-        except (TimeoutError, urllib.error.URLError, OSError) as err:
+        # HTTPException covers a response cut off mid-body, which is not an OSError.
+        except (TimeoutError, urllib.error.URLError, OSError, http.client.HTTPException) as err:
             raise _Retryable(f"network error ({type(err).__name__})") from err
         try:
             data = json.loads(raw)

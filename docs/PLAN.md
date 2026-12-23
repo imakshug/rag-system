@@ -27,7 +27,7 @@ Build one phase at a time. After each phase: review the code, fix Critical and H
 | — | Streamlit interface, README, final deployment | — | Interface, README and audit done ([audit](audit.md)); deployment pending |
 | D1 | FastAPI service, Dockerfile, CI image build | — | Done (`15245f4`, `d17d438`); live status in [DEPLOY.md](DEPLOY.md) |
 | D1b | Document uploads: ask questions about your own file | — | Done 2026-12-23; Postgres on Neon ([details](#deployment-and-uploads)) |
-| D1d | Document assistant: automatic overview on upload (what it is, topics, summary, suggested questions, cited) and multi-turn chat (client-held history, follow-ups rewritten to standalone questions); FastAPI docs become the built-in sample | — | Approved 2026-12-23; runs first after D1b, then D1c ([details](DEPLOY.md#next-actions)) |
+| D1d | Document assistant: automatic overview on upload (what it is, topics, summary, suggested questions, cited) and multi-turn chat (client-held history, follow-ups rewritten to standalone questions); FastAPI docs become the built-in sample | — | Done 2026-12-23 ([details](DEPLOY.md#next-actions)) |
 | D1c | Image support: images in PDF/DOCX and image uploads described by the model (`openai/gpt-6-luna` accepts images), indexed as chunks, previews shown in citations | — | Approved 2026-12-23; starts after D1b is committed ([details](DEPLOY.md#next-actions)) |
 | D2 | React frontend (Vite, TypeScript) on Cloudflare Pages | — | Frontend done (`e7b4d2a`); Pages deploy waits for D3 |
 | D3 | Cloud Run deployment; measure cold start, p50/p95, memory | — | Blocked: Google Cloud billing under verification |

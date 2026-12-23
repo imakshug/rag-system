@@ -1,28 +1,36 @@
-# Documentation Intelligence RAG
+# Document assistant (RAG)
 
 [![CI](https://github.com/imakshug/rag-system/actions/workflows/ci.yml/badge.svg)](https://github.com/imakshug/rag-system/actions/workflows/ci.yml)
 
-Answers questions about the FastAPI documentation with citations, or says the documentation does not cover the question. Retrieval quality is measured with Recall@5 and MRR.
+Upload a document (PDF, DOCX, TXT or Markdown) and ask questions about it. Answers cite the passages they come from, or say the document does not cover the question. The FastAPI documentation is built in as the sample corpus, and retrieval quality is measured on it with Recall@5 and MRR.
 
 ## Architecture
 
 ```mermaid
-flowchart LR
-    D[FastAPI docs<br/>Markdown] --> I[Ingest<br/>heading-aware chunks]
-    I --> V[(Chroma<br/>vector index)]
-    I --> B[(BM25<br/>keyword index)]
-    Q[Question] --> V & B
-    V & B --> F[Reciprocal rank fusion]
-    F --> R[Rerank<br/>top 5]
+flowchart TB
+    B[Browser] --> W[React + TypeScript<br/>upload, search, ask, citations]
+    W -->|HTTPS / REST| A[FastAPI<br/>validation, orchestration, rate limits]
+    A --> R[Retrieval<br/>bge + BM25 + RRF + reranker]
+    R --- S[(Chroma: FastAPI docs<br/>Postgres: uploads)]
     R --> L[LLM via OpenRouter]
-    L --> A[Cited answer<br/>or refusal]
+    L --> V[Answer validation<br/>grounding, citations, refusal]
+    V --> O[Cited answer or refusal]
 ```
 
 Embedding and reranking run locally. Only answer generation calls a hosted model, and every citation is checked against the chunks that were actually retrieved.
 
 ## Status
 
-All 11 phases built: the FastAPI docs are loaded, split into chunks (155 files, 1,358 chunks of up to 1,200 characters), embedded locally and stored in Chroma; search works by vector, BM25 keywords, hybrid (Reciprocal Rank Fusion) and optional cross-encoder reranking; grounded answers with validated citations come from OpenRouter (`python -m rag.answer "question"`); a 50-question evaluation set and script measure retrieval. Chunk size and search mode were chosen on dev questions and checked once on held-out questions. `app.py` is the web interface. See the [implementation plan](docs/PLAN.md) and the [architecture and flow guide](docs/architecture.html).
+| Part | State |
+|---|---|
+| Retrieval, grounded answers, evaluation on the FastAPI docs | Done |
+| REST API, Docker image, React web app | Done |
+| Uploading your own document | Done, not yet measured on Cloud Run |
+| Automatic overview on upload, multi-turn chat | Done, quality not yet measured |
+| Images in documents and image uploads | Planned |
+| Public deployment (Cloud Run, Cloudflare Pages) | Waiting on Google Cloud billing |
+
+See the [plan](docs/PLAN.md), the [deployment handover](docs/DEPLOY.md) and the [architecture and flow guide](docs/architecture.html).
 
 ## Results
 
@@ -115,6 +123,36 @@ with Retriever.from_settings(settings) as retriever:
     results = retriever.search("How do I declare a path parameter?", k=5)
 ```
 
+## Run the web app locally
+
+Needs Node.js as well as uv. After the setup above:
+
+```powershell
+cd web; npm ci; cd ..
+.\scripts\dev.ps1          # API on http://localhost:8080, web page on http://localhost:5173
+```
+
+On macOS or Linux, run the same two servers yourself:
+
+```bash
+ALLOWED_ORIGINS=http://localhost:5173 uv run uvicorn api.main:create_app --factory --port 8080
+cd web && VITE_API_URL=http://localhost:8080 npm run dev
+```
+
+Uploads need `DATABASE_URL` in `.env` (any Postgres, for example Neon's free plan); without it they answer 503 and the rest still works. The API also runs from the container: `docker build -t rag-api .`, then `docker run -p 8080:8080 -e OPENROUTER_API_KEY -e OPENROUTER_MODEL rag-api`.
+
+## API
+
+| Call | Purpose | Limit per client |
+|---|---|---|
+| `GET /health` | Liveness | none |
+| `GET /search?q=&k=&document_id=` | Ranked passages | 30 per minute |
+| `POST /ask` `{question, document_id?, history?}` | Cited answer or refusal | 10 per minute |
+| `POST /documents` (form field `file`) | Upload, returns `document_id` | 5 per hour |
+| `DELETE /documents/{document_id}` | Delete an upload | none |
+
+An upload also returns an overview (what the document is, topics, summary, suggested questions, with citations), or `null` if the model is unavailable. `history` is up to 4 earlier `{question, answer}` turns, used to rewrite a follow-up into a standalone question. The web app always chats with an uploaded document; without `document_id`, `/search` and `/ask` use the FastAPI docs. Uploads are limited to 10 MB, 300 PDF pages and 150 chunks (about 40 pages of text), are deleted after 7 days without use, and are reachable by anyone who has their unguessable ID. There are no accounts, so do not upload confidential files.
+
 ## Checks
 
 The same checks run in CI on every push and pull request.
@@ -124,6 +162,7 @@ uv run pytest
 uv run ruff check .
 uv run ruff format --check .
 uv run mypy
+cd web && npm run lint && npm test && npm run build
 ```
 
 ## Configuration
@@ -134,6 +173,8 @@ Settings come from environment variables or `.env` (saved as UTF-8), with enviro
 |---|---|---|
 | `OPENROUTER_API_KEY` | none | Model provider key (needed from Phase 5) |
 | `OPENROUTER_MODEL` | none | OpenRouter model ID (needed from Phase 5) |
+| `DATABASE_URL` | none | Postgres for uploads; unset turns uploads off |
+| `ALLOWED_ORIGINS` | none | Browser origins allowed to call the API, comma-separated |
 | `REQUEST_TIMEOUT_SECONDS` | `60` | Model request timeout |
 | `DATA_DIR` | `data` | Source documents |
 | `INDEX_DIR` | `index` | Generated search index (not committed) |
@@ -163,7 +204,9 @@ pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requiremen
 
 ## Hosting
 
-`app.py` is the Streamlit page, for Streamlit Community Cloud (entry point `app.py`, Python 3.12). Put `OPENROUTER_API_KEY` and `OPENROUTER_MODEL` in the app's **Secrets** settings, never in the repository, and use a key with a spending limit on OpenRouter; each visitor session is also limited to 20 questions. Without the secrets the page still searches. The host does not build the index:
+The planned public deployment is the API on Google Cloud Run (image on GitHub Container Registry) and `web/` on Cloudflare Pages; the runbook is in [docs/DEPLOY.md](docs/DEPLOY.md). It is not live yet.
+
+The earlier Streamlit page still works. `app.py` is the Streamlit page, for Streamlit Community Cloud (entry point `app.py`, Python 3.12). Put `OPENROUTER_API_KEY` and `OPENROUTER_MODEL` in the app's **Secrets** settings, never in the repository, and use a key with a spending limit on OpenRouter; each visitor session is also limited to 20 questions. Without the secrets the page still searches. The host does not build the index:
 
 1. After changing the documents, chunking or embedding settings, run the **Build index** workflow on GitHub (Actions tab, or `gh workflow run "Build index"`). It builds the index and publishes it as a release tagged with a fingerprint of the documents and settings, and skips the build if that release already exists.
 2. At start-up the app uses a matching local index, or downloads the release whose tag matches its own code. A mismatched index is never used; if no release matches, the page says to run the workflow.
@@ -182,6 +225,9 @@ uv run streamlit run app.py                                   # run the page loc
 - Reranking adds 2-4 s per question on a laptop CPU; a full answer takes about 10 s.
 - Example code included from `docs_src/` is not in the corpus, so code-heavy questions are weaker.
 - Evaluation uses 50 questions written by the assistant, and the answer review was done by the assistant; small samples (15 held-out) move about 7 points per question.
+- Answer quality on uploaded documents is not measured; only the FastAPI docs are evaluated.
+- Scanned PDFs and images have no OCR, and DOCX tables and text boxes are skipped.
+- Rate limits are held in memory per server instance.
 - The session question limit does not stop many sessions; the OpenRouter key's spending limit is the real cap.
 
 ## Corpus and license

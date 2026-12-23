@@ -15,7 +15,9 @@ from datetime import UTC, datetime, timedelta
 from rag.chunking import chunk_document, prepare_document
 from rag.document_store import DocumentStore, StoredChunk
 from rag.embedding import Embedder, document_input, validate_vectors
+from rag.llm import LLM
 from rag.models import Chunk
+from rag.overview import Overview, build_overview
 from rag.parsing import FileTooLargeError, UploadError, parse_upload
 from rag.rerank import Reranker
 from rag.retrieve import DEFAULT_RRF_K, HybridSearcher
@@ -43,6 +45,7 @@ class UploadResult:
     filename: str
     chunks: int
     pages: int | None
+    overview: Overview | None = None  # None: no model, or its reply was unusable
 
 
 def safe_filename(name: str) -> str:
@@ -54,6 +57,16 @@ def safe_filename(name: str) -> str:
 
 def _chunk_id(document_id: str, position: int) -> str:
     return hashlib.sha256(f"{document_id}\0{position}".encode()).hexdigest()[:16]
+
+
+def _stored_chunk(document_id: str, source: str, position: int, heading: str, text: str) -> Chunk:
+    return Chunk(
+        id=_chunk_id(document_id, position),
+        text=text,
+        source=source,
+        heading=heading,
+        position=position,
+    )
 
 
 class DocumentSearcher(HybridSearcher):
@@ -99,6 +112,7 @@ class Uploads:
         rrf_k: int = DEFAULT_RRF_K,
         reranker_loader: Callable[[], Reranker] | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        llm: LLM | None = None,  # writes the overview
     ) -> None:
         self._store = store
         self._embedder = embedder
@@ -107,6 +121,7 @@ class Uploads:
         self._rrf_k = rrf_k
         self._reranker_loader = reranker_loader
         self._clock = clock
+        self._llm = llm
 
     def add(self, filename: str, data: bytes) -> UploadResult:
         """Parse, chunk, embed and store a file. Raises UploadError subclasses for bad
@@ -134,6 +149,13 @@ class Uploads:
         # Make room first, so the cap holds after this insert (concurrent uploads may
         # briefly exceed it by one each).
         self._store.prune(now - DOCUMENT_MAX_AGE, MAX_DOCUMENTS - 1)
+        # After prune, so an unreachable database fails before a model call is paid for.
+        overview = None
+        if self._llm is not None:
+            overview = build_overview(
+                [_stored_chunk(document_id, name, c.position, c.heading, c.text) for c in chunks],
+                self._llm,
+            )
         self._store.add(
             document_id,
             name,
@@ -142,8 +164,9 @@ class Uploads:
                 for c, v in zip(chunks, vectors, strict=True)
             ],
             now,
+            overview.model_dump_json() if overview else None,
         )
-        return UploadResult(document_id, name, len(chunks), parsed.pages)
+        return UploadResult(document_id, name, len(chunks), parsed.pages, overview)
 
     def searcher(self, document_id: str) -> DocumentSearcher:
         now = self._clock()
@@ -151,13 +174,7 @@ class Uploads:
         if document is None:
             raise DocumentNotFoundError("This document was not found; it may have expired.")
         chunks = [
-            Chunk(
-                id=_chunk_id(document_id, c.position),
-                text=c.text,
-                source=document.filename,
-                heading=c.heading,
-                position=c.position,
-            )
+            _stored_chunk(document_id, document.filename, c.position, c.heading, c.text)
             for c in document.chunks
         ]
         return DocumentSearcher(

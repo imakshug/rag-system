@@ -28,6 +28,9 @@ CREATE TABLE IF NOT EXISTS documents (
     last_used_at timestamptz NOT NULL,
     chunk_count integer NOT NULL CHECK (chunk_count > 0)
 );
+-- The table predates the overview, so the column is added separately. JSON as text:
+-- jsonb rejects the NUL escapes a model could emit, which would fail the upload.
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS overview text;
 CREATE TABLE IF NOT EXISTS chunks (
     document_id text NOT NULL REFERENCES documents (id) ON DELETE CASCADE,
     position integer NOT NULL CHECK (position >= 0),
@@ -59,7 +62,12 @@ class StoredDocument:
 
 class DocumentStore(Protocol):
     def add(
-        self, document_id: str, filename: str, chunks: Sequence[StoredChunk], now: datetime
+        self,
+        document_id: str,
+        filename: str,
+        chunks: Sequence[StoredChunk],
+        now: datetime,
+        overview: str | None = None,
     ) -> None: ...
 
     def open(self, document_id: str, now: datetime, cutoff: datetime) -> StoredDocument | None:
@@ -105,13 +113,19 @@ class PostgresStore:
             raise StorageError("Document storage is unavailable right now.") from err
 
     def add(
-        self, document_id: str, filename: str, chunks: Sequence[StoredChunk], now: datetime
+        self,
+        document_id: str,
+        filename: str,
+        chunks: Sequence[StoredChunk],
+        now: datetime,
+        overview: str | None = None,
     ) -> None:
         with self._connect() as conn, conn.transaction(), conn.cursor() as cur:
             cur.execute(
-                "INSERT INTO documents (id, filename, created_at, last_used_at, chunk_count)"
-                " VALUES (%s, %s, %s, %s, %s)",
-                (document_id, filename, now, now, len(chunks)),
+                "INSERT INTO documents"
+                " (id, filename, created_at, last_used_at, chunk_count, overview)"
+                " VALUES (%s, %s, %s, %s, %s, %s)",
+                (document_id, filename, now, now, len(chunks), overview),
             )
             cur.executemany(
                 "INSERT INTO chunks (document_id, position, heading, text, embedding)"

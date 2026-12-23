@@ -1,0 +1,58 @@
+# Launch checklist
+
+Checked 2026-12-23 against the working tree. "Claude" means it can be done in code; "You" needs your account or decision.
+
+## Yours
+
+| Item | State |
+|---|---|
+| Rotate any keys that leaked | **Open.** Both OpenRouter keys were pasted in chat |
+| Spend caps and billing alerts | Set a limit on the OpenRouter key. The Google budget is in `scripts/gcp-setup.sh`, not run yet (billing pending) |
+| Test on multiple devices and slow networks | Open. Needs a real phone; browser throttling covers slow networks |
+| Custom domain and SSL | Optional. Cloud Run and Pages URLs already have SSL |
+| Privacy policy and terms | Open. Your decision on wording; Claude can draft |
+
+## Done
+
+| Item | Evidence |
+|---|---|
+| CI | `ci.yml`, `web.yml`, `image.yml` |
+| Unit and regression tests | pytest and Vitest; retrieval evals run by hand |
+| Smoke tests | Image workflow and `deploy.yml` call `/health` |
+| Keep secrets out of the repo | `.env` ignored, keyless deploy, Secret Manager |
+| Rate limiting | Per client on search, ask and upload |
+| Model API goes down | Retries, then search-only fallback |
+| Token limits and context overflow | Prompt, output, history and chunk caps |
+| Rollback plan | `docs/DEPLOY.md` |
+| README | Yes |
+| Favicon | `web/public/favicon.svg` |
+| Web dependency audit | `npm audit`: 0 findings |
+| Delete user data | "Delete document" removes the file and its chunks |
+
+## Partly
+
+| Item | Gap |
+|---|---|
+| CD | Workflow written, never run (billing) |
+| Python dependency audit | `pip-audit`: advisories on chromadb 1.5.9, orjson 3.13.0, pillow 13.0.0; all are the newest releases, so no fix to install yet. Chroma runs embedded, not as a server; pillow comes only from the Streamlit page. Not in CI |
+| Evals | FastAPI corpus only; uploads not measured |
+| Prompt injection | Unit tests for fencing; no live attack test |
+| Logging | Server logs only |
+| Loading, empty and error states | In the UI; no custom 404 page |
+| Accessibility | Labels, keyboard, reduced motion; no audit |
+| Performance monitoring | `scripts/measure.py`, run by hand |
+| Database backup and restore | Neon keeps history; restore never tested |
+| Staging | Neon `dev` branch; no staging deployment |
+| Caching | Models cached in memory only |
+
+## Missing
+
+Alerting, error tracking, uptime monitoring, analytics, sitemap, robots.txt, structured data, OG image.
+
+## Not needed here
+
+No accounts, email or cookies: endpoint auth (public demo by design), password reset, email verification, SPF/DKIM/DMARC, cookie consent. Few images: image optimisation.
+
+## NVIDIA example comparison
+
+[NVIDIA RAG examples](https://docs.nvidia.com/ai-workbench/quickstart/example-rag): hybrid RAG is what this project does (load, split, embed, store; then retrieve, prompt, model, answer). Multimodal is the planned image phase. Agentic RAG is out of scope (no agent framework). NIM is NVIDIA-specific. That page says AI Workbench retires on 2027-01-15.

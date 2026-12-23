@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Documentation Intelligence RAG - Architecture and Flows</title>
+<title>Document Assistant RAG - Architecture and Flows</title>
 <style>
   :root {
     --bg: #ffffff; --fg: #1f2328; --muted: #57606a; --line: #d0d7de;
@@ -65,6 +65,7 @@
   <a href="#search">6. Flow: search</a>
   <a href="#answer">7. Flow: answering</a>
   <a href="#hosting">8. Flow: index release and hosting</a>
+  <a href="#api">API, uploads and guardrails</a>
   <a href="#errors">9. Error handling</a>
   <a href="#workflow">10. Development workflow</a>
   <a href="#status">11. Phase status</a>
@@ -72,63 +73,56 @@
 </nav>
 <main>
 
-<h1>Documentation Intelligence RAG</h1>
+<h1>Document Assistant RAG</h1>
 <p class="lead">Architecture, code flow and execution flow of a retrieval-augmented question
-answering system over the FastAPI documentation. Written for developers joining the project.
-All phases are built; default search is hybrid + rerank with 1,200-character chunks (chosen in Phase 11).</p>
+answering system: upload a document and ask about it, with the FastAPI documentation as the
+built-in sample. Written for developers joining the project. Retrieval, the API, the web app and
+uploads, overview and chat are built; public deployment waits on cloud billing.</p>
 
 <!-- ============================================================ -->
 <h2 id="overview">1. Overview</h2>
-<p>The system answers questions about FastAPI using only the FastAPI documentation. It finds the
-most relevant passages (retrieval), asks a language model to answer from those passages only
-(generation), and checks that every citation in the answer points to a passage it was given.
-If the evidence is missing, it refuses instead of guessing.</p>
+<p>The system answers questions using only one source: an uploaded document, or the FastAPI
+documentation when none is chosen. It finds the most relevant passages (retrieval), asks a
+language model to answer from those passages only (generation), and checks that every citation
+in the answer points to a passage it was given. If the evidence is missing, it refuses instead of
+guessing.</p>
 <table>
   <tr><th>Concern</th><th>Choice</th></tr>
   <tr><td>Language</td><td>Python 3.12, plain Python (no LangChain, LlamaIndex or agent frameworks)</td></tr>
   <tr><td>Corpus</td><td>FastAPI English docs (Markdown) in <code>data/</code>, 1,358 chunks of up to 1,200 characters</td></tr>
   <tr><td>Embeddings</td><td>Local <code>BAAI/bge-small-en-v1.5</code>, 384 dimensions, pinned revision, CPU</td></tr>
-  <tr><td>Vector store</td><td>Chroma (persistent, cosine), one build per folder with a manifest</td></tr>
+  <tr><td>Vector storage</td><td>Chroma (persistent, cosine) for the FastAPI docs; Postgres (Neon) for uploads, searched in process</td></tr>
   <tr><td>Keyword search / fusion / reranker</td><td>BM25 and Reciprocal Rank Fusion (<code>bm25.py</code>, <code>retrieve.py</code>); reranker <code>cross-encoder/ms-marco-MiniLM-L-6-v2</code> (<code>rerank.py</code>)</td></tr>
   <tr><td>LLM</td><td>OpenRouter, through <code>rag/llm.py</code> only</td></tr>
-  <tr><td>UI and hosting</td><td>Streamlit; Streamlit Community Cloud; index published as a GitHub release</td></tr>
+  <tr><td>API and UI</td><td>FastAPI; React + TypeScript (<code>web/</code>); the earlier Streamlit page still works</td></tr>
+  <tr><td>Hosting (planned)</td><td>Docker on Google Cloud Run, image on GitHub Container Registry; Cloudflare Pages</td></tr>
 </table>
 
 <!-- ============================================================ -->
 <h2 id="architecture">2. Architecture</h2>
-<p>Two pipelines share the same chunk model and embedding model: an offline <b>ingestion</b>
-pipeline that builds the index, and an online <b>question answering</b> pipeline that reads it.</p>
+<p>A request goes down these layers in order: retrieval finishes before the model is called, and
+the reply is validated before it is returned. Two ingestion paths feed retrieval with the same
+chunker and embedding model: the FastAPI docs are indexed offline into Chroma
+(<code>python -m rag.ingest</code>), and each upload is parsed and stored in Postgres when it
+arrives.</p>
 
-<svg viewBox="0 0 960 330" role="img" aria-label="Architecture diagram: ingestion pipeline on top, question answering pipeline below, sharing the index">
+<svg viewBox="0 0 960 440" role="img" aria-label="Layered architecture: browser, React frontend, FastAPI backend, retrieval, LLM service, answer validation, in that order">
   <defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8d96a0"/></marker></defs>
-  <text x="10" y="20" font-weight="600">Ingestion (offline: python -m rag.ingest, or the "Build index" workflow)</text>
-  <rect class="b1" x="10" y="35" width="120" height="50" rx="6"/><text x="70" y="58" text-anchor="middle">Markdown files</text><text x="70" y="74" text-anchor="middle" class="small">data/</text>
-  <rect class="b1" x="160" y="35" width="120" height="50" rx="6"/><text x="220" y="58" text-anchor="middle">Loader</text><text x="220" y="74" text-anchor="middle" class="small">ingest.py</text>
-  <rect class="b1" x="310" y="35" width="140" height="50" rx="6"/><text x="380" y="58" text-anchor="middle">Heading-aware chunker</text><text x="380" y="74" text-anchor="middle" class="small">chunking.py</text>
-  <rect class="b1" x="480" y="35" width="120" height="50" rx="6"/><text x="540" y="58" text-anchor="middle">Embedder</text><text x="540" y="74" text-anchor="middle" class="small">embedding.py</text>
-  <rect class="b3" x="630" y="35" width="150" height="50" rx="6"/><text x="705" y="58" text-anchor="middle">Chroma index</text><text x="705" y="74" text-anchor="middle" class="small">index.py, index/</text>
-  <path class="arrow" d="M130,60 H158"/><path class="arrow" d="M280,60 H308"/><path class="arrow" d="M450,60 H478"/><path class="arrow" d="M600,60 H628"/>
-  <rect class="b2" x="810" y="35" width="140" height="50" rx="6"/><text x="880" y="58" text-anchor="middle">GitHub release</text><text x="880" y="74" text-anchor="middle" class="small">index_release.py</text>
-  <path class="arrow dash" d="M780,60 H808"/>
-
-  <text x="10" y="140" font-weight="600">Question answering (online: CLI, library or Streamlit)</text>
-  <rect class="b4" x="10" y="160" width="100" height="50" rx="6"/><text x="60" y="190" text-anchor="middle">Question</text>
-  <rect class="b1" x="140" y="160" width="120" height="50" rx="6"/><text x="200" y="183" text-anchor="middle">Validate</text><text x="200" y="199" text-anchor="middle" class="small">retrieve.py</text>
-  <rect class="b1" x="290" y="155" width="130" height="28" rx="6"/><text x="355" y="174" text-anchor="middle">Vector search</text>
-  <rect class="b1" x="290" y="190" width="130" height="28" rx="6"/><text x="355" y="209" text-anchor="middle">BM25 (bm25.py)</text>
-  <rect class="b1" x="450" y="160" width="120" height="50" rx="6"/><text x="510" y="183" text-anchor="middle">RRF + rerank</text><text x="510" y="199" text-anchor="middle" class="small">optional</text>
-  <rect class="b2" x="600" y="160" width="120" height="50" rx="6"/><text x="660" y="183" text-anchor="middle">LLM</text><text x="660" y="199" text-anchor="middle" class="small">llm.py</text>
-  <rect class="b2" x="750" y="160" width="120" height="50" rx="6"/><text x="810" y="183" text-anchor="middle">Citation check</text><text x="810" y="199" text-anchor="middle" class="small">answer.py</text>
-  <path class="arrow" d="M110,185 H138"/><path class="arrow" d="M260,180 L288,170"/><path class="arrow" d="M260,190 L288,203"/>
-  <path class="arrow" d="M420,170 L448,180"/><path class="arrow" d="M420,203 L448,192"/><path class="arrow" d="M570,185 H598"/><path class="arrow" d="M720,185 H748"/>
-  <rect class="b3" x="760" y="250" width="190" height="34" rx="6"/><text x="855" y="272" text-anchor="middle">Answer + citations, or refusal</text>
-  <path class="arrow" d="M810,210 V248"/>
-  <path class="arrow dash" d="M705,85 C705,120 355,120 355,153"/>
-  <text x="520" y="112" class="small">reads the same index and embedding model</text>
+  <rect class="b4" x="180" y="10" width="600" height="50" rx="6"/><text x="480" y="32" text-anchor="middle" font-weight="600">Browser</text><text x="480" y="49" text-anchor="middle" class="small">user interaction</text>
+  <path class="arrow" d="M480,60 V82"/>
+  <rect class="b1" x="180" y="84" width="600" height="50" rx="6"/><text x="480" y="106" text-anchor="middle" font-weight="600">Frontend: React + TypeScript</text><text x="480" y="123" text-anchor="middle" class="small">upload, search, ask, citations (web/)</text>
+  <path class="arrow" d="M480,134 V156"/>
+  <rect class="b1" x="180" y="158" width="600" height="50" rx="6"/><text x="480" y="180" text-anchor="middle" font-weight="600">Backend: FastAPI</text><text x="480" y="197" text-anchor="middle" class="small">validation, API, orchestration, rate limits (api/main.py) - reached over HTTPS / REST</text>
+  <path class="arrow" d="M480,208 V230"/>
+  <rect class="b2" x="180" y="232" width="600" height="50" rx="6"/><text x="480" y="254" text-anchor="middle" font-weight="600">Retrieval</text><text x="480" y="271" text-anchor="middle" class="small">bge + BM25 + RRF + reranker; Chroma (FastAPI docs) or Postgres (uploads)</text>
+  <path class="arrow" d="M480,282 V304"/>
+  <rect class="b2" x="180" y="306" width="600" height="50" rx="6"/><text x="480" y="328" text-anchor="middle" font-weight="600">LLM service</text><text x="480" y="345" text-anchor="middle" class="small">OpenRouter, through rag/llm.py only</text>
+  <path class="arrow" d="M480,356 V378"/>
+  <rect class="b3" x="180" y="380" width="600" height="50" rx="6"/><text x="480" y="402" text-anchor="middle" font-weight="600">Answer validation</text><text x="480" y="419" text-anchor="middle" class="small">grounding, citations, refusal (rag/answer.py)</text>
 </svg>
 
 <div class="note">Design rules that shape the code: business logic lives in the <code>rag</code>
-package, not in Streamlit; only <code>llm.py</code> talks to the model provider; every module
+package, not in the API or UI; only <code>llm.py</code> talks to the model provider; every module
 is testable on its own with fakes (<code>FakeEmbedder</code>, fake LLM); retrieved text is
 treated as untrusted data.</div>
 
@@ -148,6 +142,12 @@ treated as untrusted data.</div>
   <tr><td><code>rag/answer.py</code></td><td>Prompt building, citation validation, refusal</td><td><code>ask</code>, <code>build_prompt</code>, <code>main</code></td></tr>
   <tr><td><code>app.py</code></td><td>Streamlit page: answers with numbered sources, search-only fallback without credentials, 20 questions per session</td><td><code>load</code> (cached per process), <code>show_answer</code></td></tr>
   <tr><td><code>rag/bm25.py</code>, <code>rag/rerank.py</code></td><td>Keyword search; optional cross-encoder reranking of the top 20</td><td><code>BM25Index</code>, <code>rerank</code>, <code>load_reranker</code></td></tr>
+  <tr><td><code>api/main.py</code></td><td>HTTP endpoints, rate limits, upload size cut-off, error to status mapping</td><td><code>create_app</code>, <code>load_services</code></td></tr>
+  <tr><td><code>rag/parsing.py</code></td><td>Text from PDF, DOCX, TXT and Markdown, with type and size checks</td><td><code>parse_upload</code></td></tr>
+  <tr><td><code>rag/uploads.py</code></td><td>Chunk, embed, store, search and delete one uploaded document</td><td><code>Uploads</code>, <code>DocumentSearcher</code></td></tr>
+  <tr><td><code>rag/document_store.py</code></td><td>Storage interface and its Postgres implementation</td><td><code>DocumentStore</code>, <code>PostgresStore</code></td></tr>
+  <tr><td><code>rag/overview.py</code>, <code>rag/chat.py</code></td><td>Cited overview at upload; rewrite of follow-up questions</td><td><code>build_overview</code>, <code>standalone_question</code></td></tr>
+  <tr><td><code>web/src/</code></td><td>React page: upload, ask, search, sources, warm-up and error states</td><td><code>App.tsx</code>, <code>api.ts</code></td></tr>
   <tr><td><code>evals/</code></td><td>Question set and validator, retrieval metrics, answer-quality run</td><td><code>python -m evals.dataset</code>, <code>evals.run</code>, <code>evals.answers</code></td></tr>
 </table>
 
@@ -162,6 +162,8 @@ retrieve  -> config, embedding, index, ingest, models
 index_release -> config, index, ingest
 llm       -> config
 answer    -> retrieve, llm, models
+uploads   -> chunking, parsing, embedding, rerank, retrieve, document_store, models
+api       -> answer, uploads, document_store, retrieve, llm, config
 app.py    -> config, index_release, retrieve   (UI only)</pre>
 <p>There are no cycles: lower layers never import higher ones, so the <code>rag</code> package
 can be installed and reused by another project.</p>
@@ -262,6 +264,27 @@ about 556 MB memory.</p>
 </ol>
 
 <!-- ============================================================ -->
+<h2 id="api">API, uploads and guardrails</h2>
+<table>
+  <tr><th>Call</th><th>Purpose</th><th>Limit per client</th><th>Errors</th></tr>
+  <tr><td><code>GET /health</code></td><td>Liveness</td><td>none</td><td></td></tr>
+  <tr><td><code>GET /search</code></td><td>Ranked passages; optional <code>document_id</code></td><td>30 per minute</td><td>404, 422, 429, 503</td></tr>
+  <tr><td><code>POST /ask</code></td><td>Cited answer or refusal; optional <code>document_id</code></td><td>10 per minute</td><td>404, 422, 429, 502, 503</td></tr>
+  <tr><td><code>POST /documents</code></td><td>Upload, returns <code>document_id</code></td><td>5 per hour</td><td>413, 415, 422, 429, 503</td></tr>
+  <tr><td><code>DELETE /documents/{id}</code></td><td>Delete an upload</td><td>none</td><td>404, 503</td></tr>
+</table>
+<p>An upload is read with a byte count (10 MB), checked by extension and content, parsed
+(300 PDF pages; DOCX expansion capped), chunked (150 chunks), embedded and stored in the
+<code>documents</code> and <code>chunks</code> tables. A search loads that document's rows and
+runs the same hybrid search as the FastAPI docs. Uploads are deleted after 7 days without use,
+with at most 500 kept.</p>
+<p>In place: retrieved text fenced as untrusted data, citation validation, per-client rate limits
+(in memory, per instance), unguessable document IDs, parameterised SQL, secrets only in the
+environment, CORS allow-list. Still to do: a least-privilege database role, a connection pool,
+web security headers, dependency audits and monitoring. There are no user accounts: anyone with
+a document ID can read that document.</p>
+
+<!-- ============================================================ -->
 <h2 id="errors">9. Error handling</h2>
 <table>
   <tr><th>Situation</th><th>Behaviour</th><th>Where</th></tr>
@@ -273,6 +296,8 @@ about 556 MB memory.</p>
   <tr><td>Model timeout / rate limit / 5xx</td><td>Retried twice with increasing delay, then <code>LLMError</code></td><td><code>OpenRouterClient</code></td></tr>
   <tr><td>Bad key / bad request</td><td><code>LLMError</code> at once, no key in the message</td><td><code>OpenRouterClient</code></td></tr>
   <tr><td>Weak evidence / bad citations</td><td>Refusal (<code>found=False</code>)</td><td><code>answer.ask</code></td></tr>
+  <tr><td>Bad, oversized or empty upload</td><td>413, 415 or 422 with a reason</td><td><code>parsing</code>, <code>uploads</code></td></tr>
+  <tr><td>Database unreachable or not configured</td><td>Uploads answer 503; the FastAPI docs keep working</td><td><code>document_store</code>, <code>api</code></td></tr>
   <tr><td>Damaged or foreign index archive</td><td>Refused; active index untouched</td><td><code>install_archive</code></td></tr>
 </table>
 
@@ -301,6 +326,13 @@ about 556 MB memory.</p>
   <tr><td>9</td><td>BM25 and Reciprocal Rank Fusion</td><td class="done">Done (hybrid MRR 0.427 vs vector 0.380)</td></tr>
   <tr><td>10</td><td>Reranking</td><td class="done">Done (hybrid + rerank Recall@5 0.714)</td></tr>
   <tr><td>11</td><td>Chunk-size experiments, held-out evaluation, answer quality</td><td class="done">Done (held-out Recall@5 0.800, MRR 0.586)</td></tr>
+  <tr><td>D1</td><td>REST API and Docker image</td><td class="done">Done</td></tr>
+  <tr><td>D2</td><td>React web app</td><td class="done">Done</td></tr>
+  <tr><td>D1b</td><td>Document uploads</td><td class="done">Done</td></tr>
+  <tr><td>D1d</td><td>Overview on upload and multi-turn chat</td><td class="done">Done</td></tr>
+  <tr><td>D1c</td><td>Images</td><td class="todo">Planned</td></tr>
+  <tr><td>D3</td><td>Cloud Run and Cloudflare Pages deployment</td><td class="todo">Waiting on billing</td></tr>
+  <tr><td>D4</td><td>Final README with live link and measurements</td><td class="todo">Planned</td></tr>
 </table>
 
 <!-- ============================================================ -->
@@ -313,7 +345,8 @@ uv run python -m evals.dataset                  # validate the question set
 uv run python -m evals.run --mode hybrid --rerank  # Recall@5, MRR, latency on dev
 uv run python -m rag.index_release tag          # release tag the code expects
 uv run python -m rag.index_release download     # install the matching published index
-uv run streamlit run app.py                     # local web page
+.\scripts\dev.ps1                               # API and React app locally
+uv run streamlit run app.py                     # earlier Streamlit page
 uv run pytest; uv run ruff check .; uv run mypy # checks</pre>
 
 </main>

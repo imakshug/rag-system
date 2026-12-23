@@ -1,92 +1,66 @@
 import { useState } from 'react'
-import type { ChangeEvent } from 'react'
-import { ApiError, MAX_PDF_PAGES, MAX_UPLOAD_MB, MAX_UPLOAD_SECTIONS, UPLOAD_ACCEPT, uploadDocument } from './api'
+import type { DragEvent } from 'react'
+import { MAX_UPLOAD_MB } from './api'
+import type { Upload } from './useUpload'
 
-export type ActiveDocument = { id: string; filename: string; chunks: number }
+export function DropZone({ upload }: { upload: Upload }) {
+  const [over, setOver] = useState(false)
 
-type State = { kind: 'idle' } | { kind: 'uploading'; name: string } | { kind: 'error'; message: string }
-
-type Props = {
-  active: ActiveDocument | null
-  onUploaded: (doc: ActiveDocument) => void
-  onClear: () => void
-  disabled: boolean
-}
-
-export function DocumentPanel({ active, onUploaded, onClear, disabled }: Props) {
-  const [state, setState] = useState<State>({ kind: 'idle' })
-
-  async function onChange(e: ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0]
-    e.target.value = '' // picking the same file again still fires a change
-    if (!file) return
-    if (file.size > MAX_UPLOAD_MB * 1_000_000) {
-      setState({ kind: 'error', message: `The file was not accepted: it is larger than ${MAX_UPLOAD_MB} MB.` })
-      return
-    }
-    setState({ kind: 'uploading', name: file.name })
-    try {
-      const res = await uploadDocument(file)
-      setState({ kind: 'idle' })
-      onUploaded({ id: res.document_id, filename: res.filename, chunks: res.chunks })
-    } catch (err) {
-      const message = err instanceof ApiError ? err.message : `Unexpected error: ${String(err)}`
-      setState({ kind: 'error', message })
-    }
+  function onDrag(e: DragEvent, inside: boolean) {
+    e.preventDefault() // without this the browser opens the dropped file
+    setOver(inside)
   }
 
-  const uploading = state.kind === 'uploading'
-
   return (
-    <section className="upload" aria-labelledby="upload-title">
-      <h2 id="upload-title">Your own document</h2>
-      {active ? (
-        <div className="active-doc">
-          <p>
-            Asking about <strong>{active.filename}</strong>{' '}
-            <span className="small">({active.chunks} sections)</span>
-          </p>
-          <button type="button" className="secondary" onClick={onClear}>
-            Back to FastAPI docs
-          </button>
-        </div>
-      ) : (
-        <div className="upload-row">
-          <label htmlFor="upload-file" className="field-label">
-            Upload a PDF, DOCX, TXT or MD file
-          </label>
-          <input
-            id="upload-file"
-            type="file"
-            accept={UPLOAD_ACCEPT}
-            onChange={(e) => void onChange(e)}
-            disabled={disabled || uploading}
-            aria-describedby="upload-help upload-privacy"
-          />
-          <p id="upload-help" className="small">
-            Up to {MAX_UPLOAD_MB} MB, {MAX_PDF_PAGES} pages and {MAX_UPLOAD_SECTIONS} sections of text (about 40
-            pages). Scanned PDFs without a text layer are not supported.
-            Uploads are deleted after 7 days without use.
-          </p>
+    <button
+      type="button"
+      className={over ? 'dropzone over' : 'dropzone'}
+      onClick={upload.pick}
+      disabled={upload.off}
+      onDragOver={(e) => onDrag(e, true)}
+      onDragLeave={(e) => onDrag(e, false)}
+      onDrop={(e) => {
+        onDrag(e, false)
+        void upload.send(e.dataTransfer.files[0])
+      }}
+    >
+      <Icon name="upload" />
+      <strong>Drop a document here, or browse</strong>
+      <span className="small">PDF, DOCX, TXT or MD, up to {MAX_UPLOAD_MB} MB. Deleted after 7 days without use.</span>
+    </button>
+  )
+}
+
+export function UploadStatus({ upload }: { upload: Upload }) {
+  const { state } = upload
+  return (
+    <div aria-live="polite">
+      {state.kind === 'uploading' && (
+        <div className="loading">
+          <span className="spinner" aria-hidden="true" />
+          <p>Reading {state.name}. Long documents can take a few minutes.</p>
         </div>
       )}
-      <p id="upload-privacy" className="privacy small">
-        Uploaded text is stored on this service and, in answer mode, passages from it are sent to OpenRouter with
-        your question. Do not upload confidential or personal documents.
-      </p>
-      <div aria-live="polite">
-        {uploading && (
-          <div className="loading">
-            <span className="spinner" aria-hidden="true" />
-            <p>Reading and indexing {state.name}. Long documents can take a few minutes.</p>
-          </div>
-        )}
-        {state.kind === 'error' && (
-          <div className="banner error">
-            <p>{state.message}</p>
-          </div>
-        )}
-      </div>
-    </section>
+      {state.kind === 'error' && (
+        <div className="banner error">
+          <p>{state.message}</p>
+        </div>
+      )}
+    </div>
+  )
+}
+
+const PATHS = {
+  upload: 'M12 16V4m0 0L7 9m5-5 5 5M4 20h16',
+  clip: 'M21 11.5 12.5 20a5 5 0 0 1-7-7l9-9a3.3 3.3 0 0 1 4.7 4.7l-9 9a1.7 1.7 0 0 1-2.4-2.4l8.3-8.3',
+  send: 'M12 19V5m0 0-6 6m6-6 6 6',
+  plus: 'M12 5v14M5 12h14',
+}
+
+export function Icon({ name }: { name: keyof typeof PATHS }) {
+  return (
+    <svg className="icon" viewBox="0 0 24 24" aria-hidden="true">
+      <path d={PATHS[name]} />
+    </svg>
   )
 }

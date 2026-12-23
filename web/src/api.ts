@@ -26,16 +26,30 @@ export type AskResponse = {
   cost: number | null
 }
 
+export type Overview = {
+  about: string // about and summary contain [n] markers that match citations[].n
+  topics: string[]
+  summary: string
+  questions: string[]
+  citations: Citation[]
+}
+
+export type Turn = { question: string; answer: string }
+
 export type UploadResponse = {
   document_id: string
   filename: string
   chunks: number
   pages: number | null
+  overview: Overview | null
 }
 
 // Mirrors MAX_QUESTION_CHARS in rag/retrieve.py.
 export const MAX_QUESTION_CHARS = 1000
 export const SEARCH_K = 5
+// Mirror MAX_HISTORY_TURNS and MAX_HISTORY_ANSWER_CHARS in rag/chat.py.
+export const MAX_HISTORY_TURNS = 4
+export const MAX_HISTORY_ANSWER_CHARS = 2000
 // Mirror the limits in rag/parsing.py, rag/uploads.py and api/main.py (UPLOAD_LIMIT).
 export const UPLOAD_ACCEPT = '.pdf,.docx,.txt,.md'
 export const MAX_UPLOAD_MB = 10
@@ -139,7 +153,7 @@ async function request<T>(
     const detail = body && typeof body === 'object' && 'detail' in body ? body.detail : null
     throw new ApiError(res.status, describe(res.status, detail, res.headers.get('Retry-After')))
   }
-  return (await res.json()) as T
+  return (res.status === 204 ? undefined : await res.json()) as T
 }
 
 export function health(): Promise<{ status: string }> {
@@ -152,9 +166,14 @@ export function search(q: string, documentId?: string, k = SEARCH_K): Promise<Se
   return request(`/search?${params}`, {}, SEARCH_TIMEOUT_MS)
 }
 
-export function ask(question: string, documentId?: string): Promise<AskResponse> {
-  const body = JSON.stringify(documentId ? { question, document_id: documentId } : { question })
+export function ask(question: string, documentId?: string, history: Turn[] = []): Promise<AskResponse> {
+  // undefined fields are left out of the JSON
+  const body = JSON.stringify({ question, document_id: documentId, history: history.length ? history : undefined })
   return request('/ask', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }, ASK_TIMEOUT_MS)
+}
+
+export function deleteDocument(id: string): Promise<void> {
+  return request(`/documents/${encodeURIComponent(id)}`, { method: 'DELETE' }, SEARCH_TIMEOUT_MS)
 }
 
 export function uploadDocument(file: File): Promise<UploadResponse> {

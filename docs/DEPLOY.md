@@ -60,6 +60,7 @@ Full reasoning: [PLAN.md, Deployment and uploads](PLAN.md#deployment-and-uploads
 | Hosting decision (council) | Done 2026-12-21 | PLAN.md |
 | D1: FastAPI service (`api/`), Dockerfile, image CI | Done | Commits `15245f4`, `d17d438`; Image workflow passed; `/health` answered about 14 s after container start in CI |
 | D1 fixes: rate limit on the proxy-added last X-Forwarded-For entry, reranker warm-up at start-up, `/search` limit of 30/min, `Retry-After` header | Done | `15245f4`, `d17d438` |
+| D1d: overview on upload and multi-turn chat (`rag/overview.py`, `rag/chat.py`, chat UI) | Done 2026-12-23, not committed | 373 Python tests (4 skipped: 3 Postgres tests need `TEST_DATABASE_URL`, 1 symlink) and 16 web tests pass; one local end-to-end run against Neon `dev` (upload with overview 18 s; answer, follow-up and refusal 8 to 14 s each; test document deleted). Not checked in a browser; not measured on Cloud Run |
 | D2: React frontend (`web/`), Web CI | Done | `e7b4d2a`; Web, Image and CI passed; local end-to-end test with one real answer (11 s, $0.0002) |
 | Google Cloud project created | Done | `rag-demo-518606` |
 | Google Cloud CLI installed and signed in, project set | Done | `gcloud config list` |
@@ -78,10 +79,11 @@ Full reasoning: [PLAN.md, Deployment and uploads](PLAN.md#deployment-and-uploads
 1. **User:** items 1 to 3 of "Your to-do list" above.
 2. D1b uploads: done 2026-12-23.
 3. **Product direction (2026-12-23):** a general "chat with your documents" assistant. The FastAPI docs remain the built-in sample and the evaluated corpus. D1d and D1c run one after the other, not in parallel: both change `rag/uploads.py` and the web UI.
-   - **D1d, first, in a separate agent:**
-     - On upload, the model reads a spread of passages and returns what the document is, its topics, a short summary and 3 to 4 suggested questions, with citations. This is stored with the document.
-     - Multi-turn chat: the page holds the last few turns (capped) and sends them with each question, so the server stays stateless. Follow-ups are rewritten into standalone questions before search; citations and refusals are unchanged.
-     - The UI becomes a chat thread with a "new chat" button. History is per browser session; no accounts.
+   - **D1d: done 2026-12-23 (not committed yet).**
+     - Upload returns an overview (what the document is, topics, summary, 3 to 4 suggested questions), cited against a sample of up to 10 passages and stored in `documents.overview`. It is `null` when there is no key, the call fails or the citations don't check out.
+     - `POST /ask` accepts `history`: at most 4 turns of `{question, answer}` (1,000 and 2,000 characters). A follow-up is rewritten to a standalone question before search, which costs one extra model call.
+     - Uploaded documents get their own prompt and refusal wording; the FastAPI prompt is unchanged, so the evaluation numbers still apply.
+     - The column is added by `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` on first database use, so `production` needs no manual migration.
 4. **Claude, after D1d: D1c image support, in a separate agent (approved 2026-12-23).**
    - Images inside PDF/DOCX, plus PNG/JPG/WEBP uploads, are each sent once at upload to the model through `rag/llm.py`, which returns a description plus any readable text.
    - Each description is stored as a chunk tagged "page N, image M", so the existing hybrid search, reranker and citation check apply.
@@ -157,7 +159,7 @@ No Pages workflow: Cloudflare's Git integration builds every push and gives each
 - Local private memory is about 1.38 GB, close to the 2 GiB limit. Measure on Cloud Run.
 - The corpus fingerprint is computed twice at start-up (0.33 s); left as is.
 - Include markers (`{* ... *}`) stay in the stored chunks; the frontend shows `[code example not included]` instead.
-- Answer quality on uploaded documents won't be measured (only the FastAPI docs are evaluated).
+- Answer quality on uploaded documents won't be measured (only the FastAPI docs are evaluated). That includes overviews and follow-up rewrites.
 - Two OpenRouter keys were pasted in chat; rotate both.
 
 ## Working rules (from CLAUDE.md and user instructions)

@@ -3,12 +3,13 @@ import type { AskResponse, Citation, SearchHit } from './api'
 
 // Model output is untrusted: it is split into React text nodes only, never parsed as HTML.
 // Handles what answers actually contain: [n] citation markers, `code` and ``` fences.
-function withCitations(text: string, known: Set<number>, key: string): ReactNode[] {
+// `prefix` keeps source anchors unique when several answers are on the page.
+function withCitations(text: string, known: Set<number>, key: string, prefix: string): ReactNode[] {
   return text.split(/(\[\d+\])/).map((part, i) => {
     const n = Number(part.slice(1, -1))
     if (/^\[\d+\]$/.test(part) && known.has(n)) {
       return (
-        <a key={`${key}-${i}`} className="cite" aria-label={`Source ${n}`} href={`#source-${n}`} onClick={() => openSource(n)}>
+        <a key={`${key}-${i}`} className="cite" aria-label={`Source ${n}`} href={`#${prefix}-source-${n}`} onClick={() => openSource(`${prefix}-source-${n}`)}>
           {n}
         </a>
       )
@@ -17,16 +18,21 @@ function withCitations(text: string, known: Set<number>, key: string): ReactNode
   })
 }
 
+// PDFs have no headings, so a source is named by how it starts.
+const snippet = (text: string) => text.trim().split(/\s+/).slice(0, 7).join(' ')
+
 // The docs reference example files with `{* path *}` lines; that code is not in the corpus,
 // so show a plain note instead of the raw marker. Display only: the stored chunk is unchanged.
 const passage = (text: string) => text.replace(/^\{\*.*\*\}[ \t]*$/gm, '[code example not included]')
 
-function openSource(n: number) {
-  const el = document.getElementById(`source-${n}`)
+function openSource(id: string) {
+  const el = document.getElementById(id)
   if (el instanceof HTMLDetailsElement) el.open = true
 }
 
-export function AnswerText({ text, citations }: { text: string; citations: Citation[] }) {
+type TextProps = { text: string; citations: Citation[]; prefix: string }
+
+export function AnswerText({ text, citations, prefix }: TextProps) {
   const known = new Set(citations.map((c) => c.n))
   const blocks = text.split(/```[\w-]*\n?([\s\S]*?)```/)
   return (
@@ -41,7 +47,7 @@ export function AnswerText({ text, citations }: { text: string; citations: Citat
             {block
               .split(/`([^`\n]+)`/)
               .map((part, j) =>
-                j % 2 === 1 ? <code key={j}>{part}</code> : withCitations(part, known, `${i}-${j}`),
+                j % 2 === 1 ? <code key={j}>{part}</code> : withCitations(part, known, `${i}-${j}`, prefix),
               )}
           </p>
         ),
@@ -50,56 +56,45 @@ export function AnswerText({ text, citations }: { text: string; citations: Citat
   )
 }
 
-function Meta({ data }: { data: AskResponse }) {
+export function Sources({ citations, prefix }: { citations: Citation[]; prefix: string }) {
+  if (citations.length === 0) return null
   return (
-    <p className="meta">
-      <span>{data.seconds.toFixed(1)} s</span>
-      <span>{data.tokens.toLocaleString()} tokens</span>
-      {data.cost !== null && <span>${data.cost.toFixed(4)}</span>}
-    </p>
+    <section aria-labelledby={`${prefix}-sources-title`}>
+      <h3 id={`${prefix}-sources-title`}>Sources</h3>
+      <ol className="sources">
+        {citations.map((c) => (
+          <li key={c.n}>
+            <details id={`${prefix}-source-${c.n}`} className="card">
+              <summary>
+                <span className="num">
+                  {c.n}
+                </span>
+                <span className="card-title">{c.heading || snippet(c.text)}</span>
+                <span className="path">{c.source}</span>
+              </summary>
+              <pre className="passage">{passage(c.text)}</pre>
+            </details>
+          </li>
+        ))}
+      </ol>
+    </section>
   )
 }
 
-export function Answer({ data }: { data: AskResponse }) {
+export function Answer({ data, prefix }: { data: AskResponse; prefix: string }) {
   if (!data.found) {
     return (
       <article className="answer refusal">
-        <h2>Not in the docs</h2>
+        <h2>Not in the document</h2>
         <p>{data.text}</p>
-        <p className="hint">
-          This is deliberate: when the retrieved passages do not support an answer, it refuses instead of
-          guessing. Try rephrasing, or switch to search to see the closest passages.
-        </p>
-        <Meta data={data} />
       </article>
     )
   }
   return (
     <article className="answer">
-      <h2>Answer</h2>
-      <AnswerText text={data.text} citations={data.citations} />
-      <Meta data={data} />
-      {data.citations.length > 0 && (
-        <section aria-labelledby="sources-title">
-          <h3 id="sources-title">Sources</h3>
-          <ol className="sources">
-            {data.citations.map((c) => (
-              <li key={c.n}>
-                <details id={`source-${c.n}`} className="card">
-                  <summary>
-                    <span className="num">
-                      {c.n}
-                    </span>
-                    <span className="card-title">{c.heading || c.source}</span>
-                    <span className="path">{c.source}</span>
-                  </summary>
-                  <pre className="passage">{passage(c.text)}</pre>
-                </details>
-              </li>
-            ))}
-          </ol>
-        </section>
-      )}
+      <h2 className="visually-hidden">Answer</h2>
+      <AnswerText text={data.text} citations={data.citations} prefix={prefix} />
+      <Sources citations={data.citations} prefix={prefix} />
     </article>
   )
 }
@@ -109,7 +104,7 @@ export function SearchResults({ hits }: { hits: SearchHit[] }) {
     return (
       <article className="answer">
         <h2>No passages found</h2>
-        <p>Try other words, for example the name of the feature or the class you want to use.</p>
+        <p>Try other words from the document.</p>
       </article>
     )
   }
@@ -124,7 +119,7 @@ export function SearchResults({ hits }: { hits: SearchHit[] }) {
                 <span className="num">
                   {i + 1}
                 </span>
-                <span className="card-title">{h.heading || h.source}</span>
+                <span className="card-title">{h.heading || snippet(h.text)}</span>
                 {/* Rank only: reranker scores are raw logits, not a 0-1 confidence. */}
                 <span className="path">{h.source}</span>
               </summary>

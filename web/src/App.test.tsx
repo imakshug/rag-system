@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
 import type { AskResponse } from './api'
 
@@ -9,6 +9,11 @@ const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 
 const healthy: Handler = () => json({ status: 'ok' })
+
+const stored = { id: 'D'.repeat(22), filename: 'notes.md', chunks: 3 }
+
+// Most tests start with a document already open; upload tests clear it first.
+beforeEach(() => sessionStorage.setItem('rag.document', JSON.stringify(stored)))
 
 function mockApi(routes: Record<string, Handler>) {
   const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
@@ -33,10 +38,14 @@ const answer: AskResponse = {
   cost: 0.00021,
 }
 
+function typeAndAsk(q: string) {
+  fireEvent.change(screen.getByLabelText('Your question about notes.md'), { target: { value: q } })
+  fireEvent.click(screen.getByRole('button', { name: 'Ask' }))
+}
+
 async function askQuestion(q = 'How do path parameters work?') {
   await screen.findByText('Server ready.')
-  fireEvent.change(screen.getByLabelText('Your question about FastAPI'), { target: { value: q } })
-  fireEvent.click(screen.getByRole('button', { name: 'Ask' }))
+  typeAndAsk(q)
 }
 
 afterEach(() => {
@@ -45,7 +54,15 @@ afterEach(() => {
   sessionStorage.clear()
 })
 
-const uploaded = { document_id: 'D'.repeat(22), filename: 'notes.md', chunks: 3, pages: null }
+const uploaded = { document_id: 'D'.repeat(22), filename: 'notes.md', chunks: 3, pages: null, overview: null }
+
+const overview = {
+  about: 'Notes about a launch [1].',
+  topics: ['launch'],
+  summary: 'They say where the code is [1].',
+  questions: ['Where is the code?', 'Who has it?', 'When is the launch?'],
+  citations: [{ n: 1, id: 'c', source: 'notes.md', heading: 'Notes', text: 'blue folder' }],
+}
 
 async function uploadFile(name = 'notes.md') {
   await screen.findByText('Server ready.')
@@ -63,8 +80,8 @@ describe('App', () => {
     render(<App />)
     expect(screen.getByText(/Warming up the server \(first visit/)).toBeTruthy()
 
-    fireEvent.change(screen.getByLabelText('Your question about FastAPI'), { target: { value: 'path params?' } })
-    fireEvent.keyDown(screen.getByLabelText('Your question about FastAPI'), { key: 'Enter' })
+    fireEvent.change(screen.getByLabelText('Your question about notes.md'), { target: { value: 'path params?' } })
+    fireEvent.keyDown(screen.getByLabelText('Your question about notes.md'), { key: 'Enter' })
     expect(screen.getByText(/Queued:/)).toBeTruthy()
     expect(fetchMock).toHaveBeenCalledTimes(1)
 
@@ -80,18 +97,15 @@ describe('App', () => {
     await askQuestion()
 
     const link = await screen.findByRole('link', { name: 'Source 1' })
-    expect(link.getAttribute('href')).toBe('#source-1')
-    expect(screen.getByRole('link', { name: 'Source 2' }).getAttribute('href')).toBe('#source-2')
+    expect(link.getAttribute('href')).toBe('#t1-source-1')
+    expect(screen.getByRole('link', { name: 'Source 2' }).getAttribute('href')).toBe('#t1-source-2')
     const sources = screen.getByRole('region', { name: 'Sources' })
     expect(within(sources).getAllByRole('listitem')).toHaveLength(2)
-    expect(document.getElementById('source-1')?.textContent).toContain('Path Parameters')
-    expect(document.getElementById('source-1')?.textContent).toContain('fastapi/tutorial/path-params.md')
-    expect(screen.getByText('8.4 s')).toBeTruthy()
-    expect(screen.getByText('1,234 tokens')).toBeTruthy()
-    expect(screen.getByText('$0.0002')).toBeTruthy()
+    expect(document.getElementById('t1-source-1')?.textContent).toContain('Path Parameters')
+    expect(document.getElementById('t1-source-1')?.textContent).toContain('fastapi/tutorial/path-params.md')
 
     fireEvent.click(link)
-    expect((document.getElementById('source-1') as HTMLDetailsElement).open).toBe(true)
+    expect((document.getElementById('t1-source-1') as HTMLDetailsElement).open).toBe(true)
   })
 
   it('shows the refusal text when found is false', async () => {
@@ -102,7 +116,7 @@ describe('App', () => {
     })
     render(<App />)
     await askQuestion("How do I turn on FastAPI's built-in rate limiter?")
-    expect(await screen.findByRole('heading', { name: 'Not in the docs' })).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: 'Not in the document' })).toBeTruthy()
     expect(screen.getByText(refusal)).toBeTruthy()
     expect(screen.queryByRole('heading', { name: 'Sources' })).toBeNull()
   })
@@ -124,7 +138,7 @@ describe('App', () => {
     await askQuestion()
     expect(await screen.findByText(message, { selector: 'p:not([role=status])' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Search the docs instead' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Search the document instead' })).toBeTruthy()
   })
 
   it('shows a 422 validation error whose detail is a list', async () => {
@@ -152,6 +166,7 @@ describe('App', () => {
       '/search': (url) => {
         expect(url.searchParams.get('q')).toBe('cors')
         expect(url.searchParams.get('k')).toBe('5')
+        expect(url.searchParams.get('document_id')).toBe(stored.id)
         return json([
           {
             id: 'c1',
@@ -166,23 +181,13 @@ describe('App', () => {
     })
     render(<App />)
     await askQuestion('cors')
-    fireEvent.click(await screen.findByRole('button', { name: 'Search the docs instead' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Search the document instead' }))
     expect(await screen.findByRole('heading', { name: 'Top 1 passages' })).toBeTruthy()
     expect(screen.getByText('fastapi/tutorial/cors.md')).toBeTruthy()
     expect(screen.queryByText(/6\.02/)).toBeNull()
     const text = document.querySelector('.passage')?.textContent
     expect(text).toBe('allow_origins\n[code example not included]')
     expect(fetchMock).toHaveBeenCalledTimes(3)
-  })
-
-  it('search mode calls /search directly', async () => {
-    mockApi({ '/health': healthy, '/search': () => json([]) })
-    render(<App />)
-    await screen.findByText('Server ready.')
-    fireEvent.click(screen.getByLabelText('Search passages only'))
-    fireEvent.change(screen.getByLabelText('Your question about FastAPI'), { target: { value: 'zzz' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Search' }))
-    expect(await screen.findByRole('heading', { name: 'No passages found' })).toBeTruthy()
   })
 
   it('renders HTML in model output as text, not markup', async () => {
@@ -201,6 +206,7 @@ describe('App', () => {
   })
 
   it('uploads a document, then sends its id with questions and searches', async () => {
+    sessionStorage.clear()
     const fetchMock = mockApi({
       '/health': healthy,
       '/documents': (_url, init) => {
@@ -210,8 +216,9 @@ describe('App', () => {
       },
       '/ask': (_url, init) => {
         expect(JSON.parse(String(init?.body))).toEqual({ question: 'what?', document_id: uploaded.document_id })
-        return json(answer)
+        return json({ detail: 'Answers are off: no model credentials are configured.' }, 503)
       },
+      [`/documents/${uploaded.document_id}`]: () => new Response(null, { status: 204 }),
       '/search': (url) => {
         expect(url.searchParams.get('document_id')).toBe(uploaded.document_id)
         return json([])
@@ -221,19 +228,19 @@ describe('App', () => {
     await uploadFile()
     expect(await screen.findByText('notes.md')).toBeTruthy()
     expect(screen.getByText('(3 sections)')).toBeTruthy()
-    expect(screen.queryByRole('heading', { name: 'Try an example' })).toBeNull()
+    expect(screen.getByText(/No overview is available/)).toBeTruthy()
     expect(JSON.parse(sessionStorage.getItem('rag.document') ?? '{}').id).toBe(uploaded.document_id)
 
     fireEvent.change(screen.getByLabelText('Your question about notes.md'), { target: { value: 'what?' } })
     fireEvent.click(screen.getByRole('button', { name: 'Ask' }))
-    await screen.findByRole('heading', { name: 'Answer' })
-    fireEvent.click(screen.getByLabelText('Search passages only'))
-    fireEvent.click(screen.getByRole('button', { name: 'Search' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Search the document instead' }))
     await screen.findByRole('heading', { name: 'No passages found' })
     expect(fetchMock).toHaveBeenCalledTimes(4)
 
-    fireEvent.click(screen.getByRole('button', { name: 'Back to FastAPI docs' }))
-    expect(screen.getByLabelText('Your question about FastAPI')).toBeTruthy()
+    vi.stubGlobal('confirm', () => true)
+    fireEvent.click(screen.getByRole('button', { name: 'Delete document' }))
+    expect(await screen.findByRole('button', { name: /Drop a document here/ })).toBeTruthy()
+    expect(fetchMock.mock.calls.at(-1)?.[1]?.method).toBe('DELETE')
     expect(sessionStorage.getItem('rag.document')).toBeNull()
   })
 
@@ -244,15 +251,33 @@ describe('App', () => {
     expect(await screen.findByLabelText('Your question about kept.md')).toBeTruthy()
   })
 
+  it('keeps the document when deleting fails or is cancelled', async () => {
+    const fetchMock = mockApi({
+      '/health': healthy,
+      [`/documents/${stored.id}`]: () => json({ detail: 'Document storage is unavailable right now.' }, 503),
+    })
+    render(<App />)
+    await screen.findByText('Server ready.')
+    vi.stubGlobal('confirm', () => false)
+    fireEvent.click(screen.getByRole('button', { name: 'Delete document' }))
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    vi.stubGlobal('confirm', () => true)
+    fireEvent.click(screen.getByRole('button', { name: 'Delete document' }))
+    expect(await screen.findByText(/The document was not deleted/)).toBeTruthy()
+    expect(screen.getByText('notes.md')).toBeTruthy()
+    expect(sessionStorage.getItem('rag.document')).not.toBeNull()
+  })
+
   it('shows the size limit message for a 413', async () => {
+    sessionStorage.clear()
     mockApi({ '/health': healthy, '/documents': () => json({ detail: 'The file is larger than 10 MB.' }, 413) })
     render(<App />)
     await uploadFile()
     expect(await screen.findByText('The file was not accepted: The file is larger than 10 MB.')).toBeTruthy()
-    expect(screen.getByLabelText('Your question about FastAPI')).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Drop a document here/ })).toBeTruthy()
   })
 
-  it('returns to the FastAPI docs when the document has expired', async () => {
+  it('asks for a new upload when the document has expired', async () => {
     sessionStorage.setItem('rag.document', JSON.stringify({ id: uploaded.document_id, filename: 'old.md', chunks: 2 }))
     mockApi({
       '/health': healthy,
@@ -263,7 +288,59 @@ describe('App', () => {
     fireEvent.change(screen.getByLabelText('Your question about old.md'), { target: { value: 'q' } })
     fireEvent.click(screen.getByRole('button', { name: 'Ask' }))
     expect(await screen.findByText(/has expired or was deleted/, { selector: 'p:not([role=status])' })).toBeTruthy()
-    expect(screen.getByLabelText('Your question about FastAPI')).toBeTruthy()
+    expect(screen.getByLabelText('Upload a document to ask a question')).toHaveProperty('disabled', true)
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
     expect(sessionStorage.getItem('rag.document')).toBeNull()
+  })
+
+  it('shows the overview and asks a suggested question', async () => {
+    sessionStorage.clear()
+    const fetchMock = mockApi({
+      '/health': healthy,
+      '/documents': () => json({ ...uploaded, overview }),
+      '/ask': () => json(answer),
+    })
+    render(<App />)
+    await uploadFile()
+    const panel = await screen.findByRole('region', { name: 'About this document' })
+    expect(within(panel).getAllByRole('link', { name: 'Source 1' })[0].getAttribute('href')).toBe('#overview-source-1')
+    expect(document.getElementById('overview-source-1')?.textContent).toContain('blue folder')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Where is the code?' }))
+    await screen.findByRole('heading', { name: 'Answer' })
+    expect(JSON.parse(String(fetchMock.mock.calls[2][1]?.body))).toEqual({
+      question: 'Where is the code?',
+      document_id: uploaded.document_id,
+    })
+  })
+
+  it('sends the last turns with a follow-up, keeps them across a reload and clears them on New chat', async () => {
+    const bodies: { question: string; history?: unknown[] }[] = []
+    mockApi({
+      '/health': healthy,
+      '/ask': (_url, init) => {
+        bodies.push(JSON.parse(String(init?.body)))
+        return json({ ...answer, text: `reply ${bodies.length} ` + 'x'.repeat(3000) })
+      },
+    })
+    render(<App />)
+    await screen.findByText('Server ready.')
+    for (let i = 1; i <= 6; i++) {
+      typeAndAsk(`q${i}`)
+      await screen.findByText(new RegExp(`^reply ${i} `))
+    }
+    expect(bodies[0].history).toBeUndefined()
+    expect(bodies[5].history).toHaveLength(4)
+    expect(bodies[5].history![0]).toEqual({ question: 'q2', answer: ('reply 2 ' + 'x'.repeat(3000)).slice(0, 2000) })
+    expect(screen.getAllByRole('heading', { name: 'Answer' })).toHaveLength(6)
+
+    cleanup()
+    render(<App />)
+    expect(screen.getAllByRole('heading', { name: 'Answer' })).toHaveLength(6)
+    fireEvent.click(screen.getByRole('button', { name: 'New chat' }))
+    expect(screen.queryByRole('heading', { name: 'Answer' })).toBeNull()
+    await askQuestion('fresh')
+    await screen.findByRole('heading', { name: 'Answer' })
+    expect(bodies[6].history).toBeUndefined()
   })
 })

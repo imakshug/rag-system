@@ -24,11 +24,14 @@ from starlette.datastructures import UploadFile
 from starlette.types import Message
 
 from rag.answer import Searcher, ask, numbered
+from rag.chat import MAX_HISTORY_TURNS, Turn
 from rag.config import ConfigError, Settings, get_settings
 from rag.document_store import PostgresStore, StorageError
 from rag.embedding import EmbeddingError, load_embedder
 from rag.index_release import ensure_index
 from rag.llm import LLM, LLMError, OpenRouterClient
+from rag.models import Chunk
+from rag.overview import Overview
 from rag.parsing import MAX_UPLOAD_BYTES, FileTooLargeError, UnsupportedFileError, UploadError
 from rag.rerank import load_reranker
 from rag.retrieve import DEFAULT_K, MAX_K, MAX_QUESTION_CHARS, InvalidQueryError, Retriever
@@ -41,6 +44,9 @@ UPLOAD_LIMIT = 5  # uploads per client per hour: each embeds up to MAX_UPLOAD_CH
 UPLOAD_WINDOW_SECONDS = 3600.0
 FORM_OVERHEAD_BYTES = 64_000  # multipart boundaries and part headers around the file
 DOCUMENT_ID = r"^[A-Za-z0-9_-]{22}$"  # secrets.token_urlsafe(16)
+# An upload also embeds (up to about 2 minutes) inside Cloud Run's 300 s, so the overview
+# call gets a shorter timeout than a question: at most about 93 s with both retries.
+OVERVIEW_TIMEOUT_SECONDS = 30.0
 UPLOADS_OFF = "Uploads are off: no document database is configured."
 
 logger = logging.getLogger(__name__)
@@ -57,7 +63,7 @@ class Services:
     uploads: Uploads | None = None  # None: no DATABASE_URL, uploads answer 503
 
 
-def load_uploads(settings: Settings) -> Uploads | None:
+def load_uploads(settings: Settings, llm: LLM | None) -> Uploads | None:
     url = settings.database_url.get_secret_value().strip() if settings.database_url else ""
     if not url:
         return None
@@ -73,6 +79,7 @@ def load_uploads(settings: Settings) -> Uploads | None:
         settings.chunk_overlap,
         settings.rrf_k,
         lambda: load_reranker(settings.reranker_model, settings.reranker_model_revision),
+        llm=llm,
     )
     try:
         logger.info("Deleted %d unused uploaded documents.", uploads.prune())
@@ -88,11 +95,17 @@ def load_services(settings: Settings) -> Services:
     # Load the reranker and build BM25 now, so the first visitor after a cold start
     # does not wait about 13 s for them.
     retriever.search("warm up", k=1, mode=settings.search_mode, rerank=settings.search_rerank)
+    llm: LLM | None = None
+    overview_llm: LLM | None = None
     try:
-        llm: LLM | None = OpenRouterClient.from_settings(settings)
+        llm = OpenRouterClient.from_settings(settings)
+        overview_llm = OpenRouterClient(
+            settings.require_llm(),
+            min(settings.request_timeout_seconds, OVERVIEW_TIMEOUT_SECONDS),
+        )
     except ConfigError:
-        llm = None
-    return Services(retriever, llm, load_uploads(settings))
+        pass
+    return Services(retriever, llm, load_uploads(settings, overview_llm))
 
 
 class RateLimiter:
@@ -143,13 +156,7 @@ class SearchHit(BaseModel):
 class AskRequest(BaseModel):
     question: str = Field(min_length=1, max_length=MAX_QUESTION_CHARS)
     document_id: str | None = Field(default=None, pattern=DOCUMENT_ID)
-
-
-class UploadResponse(BaseModel):
-    document_id: str
-    filename: str
-    chunks: int
-    pages: int | None
+    history: list[Turn] = Field(default_factory=list, max_length=MAX_HISTORY_TURNS)
 
 
 class Citation(BaseModel):
@@ -158,6 +165,41 @@ class Citation(BaseModel):
     source: str
     heading: str
     text: str
+
+
+class OverviewResponse(BaseModel):
+    about: str  # about and summary contain [n] markers that match citations[].n
+    topics: list[str]
+    summary: str
+    questions: list[str]
+    citations: list[Citation]
+
+
+class UploadResponse(BaseModel):
+    document_id: str
+    filename: str
+    chunks: int
+    pages: int | None
+    overview: OverviewResponse | None
+
+
+def _citations(chunks: list[Chunk]) -> list[Citation]:
+    return [
+        Citation(n=n, id=c.id, source=c.source, heading=c.heading, text=c.text)
+        for n, c in enumerate(chunks, start=1)
+    ]
+
+
+def _overview(overview: Overview | None) -> OverviewResponse | None:
+    if overview is None:
+        return None
+    return OverviewResponse(
+        about=numbered(overview.about, overview.citations),
+        topics=overview.topics,
+        summary=numbered(overview.summary, overview.citations),
+        questions=overview.questions,
+        citations=_citations(overview.citations),
+    )
 
 
 class AskResponse(BaseModel):
@@ -208,7 +250,7 @@ def create_app(
         finally:
             services[0].retriever.close()
 
-    app = FastAPI(title="FastAPI docs assistant", lifespan=lifespan)
+    app = FastAPI(title="Document assistant", lifespan=lifespan)
     origins = [o.strip() for o in settings.allowed_origins.split(",") if o.strip()]
     if origins:
         app.add_middleware(
@@ -266,14 +308,13 @@ def create_app(
             llm,
             mode=settings.search_mode,
             rerank=settings.search_rerank,
+            history=body.history,
+            document=body.document_id is not None,
         )
         return AskResponse(
             text=numbered(answer.text, answer.citations),
             found=answer.found,
-            citations=[
-                Citation(n=n, id=c.id, source=c.source, heading=c.heading, text=c.text)
-                for n, c in enumerate(answer.citations, start=1)
-            ],
+            citations=_citations(answer.citations),
             tokens=answer.tokens,
             seconds=answer.seconds,
             cost=answer.cost,
@@ -290,6 +331,7 @@ def create_app(
             filename=result.filename,
             chunks=result.chunks,
             pages=result.pages,
+            overview=_overview(result.overview),
         )
 
     @app.delete("/documents/{document_id}", status_code=204)

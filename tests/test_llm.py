@@ -1,5 +1,6 @@
 """Phase 5 tests: the OpenRouter client, with a fake transport (no network)."""
 
+import http.client
 import json
 import logging
 
@@ -139,3 +140,13 @@ def test_usage_is_logged_without_key_or_prompt(caplog: pytest.LogCaptureFixture)
     log = caplog.text
     assert "prompt_tokens=120" in log and "attempts=2" in log
     assert KEY not in log and "secret question text" not in log
+
+
+def test_truncated_response_is_retried_then_reported() -> None:
+    def post(url: str, headers: dict[str, str], body: bytes, timeout: float) -> tuple[int, bytes]:
+        raise http.client.IncompleteRead(b"")
+
+    credentials = LLMCredentials(api_key=SecretStr("k"), model="m")
+    client = OpenRouterClient(credentials, 1.0, post=post, sleep=lambda _s: None)
+    with pytest.raises(LLMError, match="3 attempts"):
+        client.complete("system", "user")
