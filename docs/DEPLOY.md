@@ -147,7 +147,7 @@ Connect the repo only after the Cloud Run URL exists: `VITE_API_URL` is baked in
 
 1. Cloudflare dashboard > Workers & Pages > Create > Pages > Connect to Git, choose `imakshug/rag-system`.
 2. Build settings: framework preset none or Vite, root directory `web`, build command `npm run build`, output directory `dist`.
-3. Environment variable (Production and Preview): `VITE_API_URL` = the Cloud Run URL, no trailing slash. No keys here.
+3. Environment variable (Production and Preview): `VITE_API_URL` = the Cloud Run URL, no trailing slash. For Production also `VITE_SITE_URL` = the page's own address (`https://<project>.pages.dev` or the custom domain), for the sitemap and link previews. No keys here.
 4. Deploy, and note the `https://<project>.pages.dev` URL.
 5. `gh variable set ALLOWED_ORIGINS --body "https://<project>.pages.dev"` (comma-separate any extra origin, such as a custom domain), then redeploy the API: `gh workflow run deploy.yml --ref main`.
 6. Open the Pages URL; the first visit after idle waits for the cold start. Changing `VITE_API_URL` later needs a Pages rebuild.

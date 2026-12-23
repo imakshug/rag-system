@@ -34,7 +34,7 @@ CI runs the same steps (`.github/workflows/web.yml`) when `web/**` changes.
    - Root directory: `web`
    - Build command: `npm run build`
    - Build output directory: `dist`
-2. In the project's environment variables, set `VITE_API_URL` to the public API URL (for example the Cloud Run service URL, without a trailing slash). Vite inlines it at build time, so redeploy after changing it. It is the only variable the page needs; never put API keys here.
+2. In the project's environment variables, set `VITE_API_URL` to the public API URL (for example the Cloud Run service URL, without a trailing slash). Vite inlines it at build time, so redeploy after changing it. Never put API keys here. Set `VITE_SITE_URL` to the page's own public address: it adds the sitemap, the canonical link and the link-preview image, and is left out when unset. Unknown addresses get `404.html`.
 3. Add the Pages URL (for example `https://<project>.pages.dev`, plus any custom domain) to the API's `ALLOWED_ORIGINS` environment variable, comma-separated, and redeploy the API. Without it the browser blocks every request (CORS) and the page stays in its warm-up state until it reports that the server did not start.
 
 The API scales to zero, so the first visit after an idle period waits 60 to 90 s for a cold start; the page shows progress and queues a question asked meanwhile.

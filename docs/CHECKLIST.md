@@ -26,6 +26,8 @@ Checked 2026-12-23 against the working tree. "Claude" means it can be done in co
 | Rollback plan | `docs/DEPLOY.md` |
 | README | Yes |
 | Favicon | `web/public/favicon.svg` |
+| Loading, empty, error and not-found states | In the UI, plus a crash page and `web/404.html` (seen in Chrome from a local static server; Cloudflare not tried) |
+| robots.txt, structured data | Built by `web/site.ts` and in `web/index.html` |
 | Web dependency audit | `npm audit`: 0 findings |
 | Delete user data | "Delete document" removes the original file, its chunks, image previews and the copy in memory |
 
@@ -38,23 +40,24 @@ Checked 2026-12-23 against the working tree. "Claude" means it can be done in co
 | Evals | FastAPI corpus, and a small upload set (`evals/uploads/`, run by hand); no images in it |
 | Prompt injection | Unit tests for fencing; two planted instructions in the upload set, not obeyed in one live run of 40 questions. No wider attack test |
 | Logging | Server logs only. One line per question and search with the seconds each step took. The access log leaves out questions and document IDs. **Open:** Cloud Run's own request log keeps full URLs; exclude it at deploy (`docs/DEPLOY.md`) |
-| Loading, empty and error states | In the UI; no custom 404 page |
 | Accessibility | Labels, keyboard, reduced motion; no audit |
 | Performance monitoring | `scripts/measure.py`, run by hand |
 | Database backup and restore | Neon keeps history; restore never tested |
 | Staging | Neon `dev` branch; no staging deployment |
 | Caching | Models, and the 4 most recently used documents for an hour, in memory; answers are not cached |
 
+| Sitemap, OG image | Built, but only written when `VITE_SITE_URL` is set; waits for the live address |
+
 ## Missing
 
-Alerting, error tracking, uptime monitoring, analytics, sitemap, robots.txt, structured data, OG image.
+Alerting, error tracking, uptime monitoring, analytics.
 
 ## Queue
 
 Agreed 2026-12-23, in this order. Each step is its own change.
 
 1. Page numbers on PDF sources: done 2026-12-23.
-2. Can be done now, no accounts needed: 404 page, robots.txt, sitemap, structured data and OG image (the absolute URLs wait for the live address); `npm audit` and `pip-audit` in CI; accessibility audit; a wider prompt-injection test.
+2. 404 page, robots.txt, sitemap, structured data and OG image: done 2026-12-23. Can be done now, no accounts needed: `npm audit` and `pip-audit` in CI; accessibility audit; a wider prompt-injection test.
 3. Test set for uploaded documents: done 2026-12-23. Also done: request timing, streamed answers, a claim check on answers about uploads (off: it hid correct answers), and part summaries for whole-book questions.
 4. Restore test on a Neon branch.
 5. After the first deploy (blocked by billing): run the deploy workflow, staging, uptime monitoring, alerting, error tracking, performance monitoring, analytics. The monitoring tools need an account, so the choice is yours.
