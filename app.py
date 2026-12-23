@@ -4,26 +4,23 @@ Business logic stays in the `rag` package; this file only displays it. Without
 OpenRouter credentials the page still works as a search page.
 """
 
-import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
 import streamlit as st
 
-from rag.answer import ask
+from rag.answer import ask, numbered
 from rag.config import ConfigError, Settings, get_settings
 from rag.embedding import EmbeddingError
 from rag.index import IndexStoreError
 from rag.index_release import ensure_index
 from rag.ingest import IngestError
 from rag.llm import LLM, LLMError, OpenRouterClient
-from rag.models import Chunk
 from rag.retrieve import MAX_QUESTION_CHARS, InvalidQueryError, Retriever
 
 LOAD_ERRORS = (ConfigError, IngestError, IndexStoreError, EmbeddingError)
 QUESTIONS_PER_SESSION = 20  # protects the shared spending limit on a public page
-_CITATION = re.compile(r"\[([0-9a-f]{16})\]")
 
 
 @dataclass(frozen=True)
@@ -59,12 +56,6 @@ def load() -> Loaded:
     except ConfigError:
         llm = None
     return Loaded(settings, retriever, llm, source, time.perf_counter() - started)
-
-
-def numbered(text: str, citations: list[Chunk]) -> str:
-    """Replace chunk IDs in the answer with [1], [2]... matching the source list."""
-    order = {chunk.id: n for n, chunk in enumerate(citations, start=1)}
-    return _CITATION.sub(lambda m: f"[{order[m.group(1)]}]" if m.group(1) in order else "", text)
 
 
 def show_answer(loaded: Loaded, llm: LLM, question: str) -> None:
@@ -135,8 +126,8 @@ if submitted:
         elif asked >= QUESTIONS_PER_SESSION:
             st.warning(f"This session has reached its limit of {QUESTIONS_PER_SESSION} questions.")
         else:
-            st.session_state["asked"] = asked + 1
             show_answer(loaded, loaded.llm, question)
+            st.session_state["asked"] = asked + 1  # only questions that reached the model count
     except InvalidQueryError as err:
         st.warning(str(err))
     except LLMError as err:

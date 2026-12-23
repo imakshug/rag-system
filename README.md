@@ -33,7 +33,7 @@ Measured numbers only. 50 questions: 35 for tuning (`dev`), 15 held back and run
 | Vector only | 0.667 (10/15) | 0.502 | 0.686 (24/35) | 0.458 | 0.04 |
 | BM25 only | 0.667 (10/15) | 0.380 | 0.571 (20/35) | 0.452 | 0.003 |
 | Hybrid (RRF) | 0.667 (10/15) | 0.506 | 0.600 (21/35) | 0.448 | 0.06 |
-| Hybrid + rerank (default) | **0.800 (12/15)** | **0.586** | 0.743 (26/35) | 0.513 | 3.5 |
+| Hybrid + rerank (default for the app and `rag.answer`; library calls pass `mode="hybrid", rerank=True`) | **0.800 (12/15)** | **0.586** | 0.743 (26/35) | 0.513 | 3.5 |
 
 Answers (15 held-out + 12 unanswerable, `openai/gpt-6-luna`): 14/15 answered, all correct, 12 fully grounded; 12/12 unanswerable refused; every citation valid; about 9.5 s and $0.0002 per answer. Details: [answer review](docs/answer-review.md), [chunk-size experiments](docs/PLAN.md#phase-11-results).
 

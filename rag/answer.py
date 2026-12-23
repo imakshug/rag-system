@@ -99,6 +99,12 @@ def ask(
     )
 
 
+def numbered(text: str, citations: list[Chunk]) -> str:
+    """Replace chunk IDs in the answer with [1], [2]... matching the source list."""
+    order = {chunk.id: n for n, chunk in enumerate(citations, start=1)}
+    return _CITATION.sub(lambda m: f"[{order[m.group(1)]}]" if m.group(1) in order else "", text)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
     parser = argparse.ArgumentParser(prog="python -m rag.answer")

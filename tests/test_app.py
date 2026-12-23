@@ -131,6 +131,22 @@ def test_session_question_limit(configured: FakeEmbedder, monkeypatch: pytest.Mo
     assert llm.calls == 0
 
 
+def test_rejected_questions_do_not_use_the_session_limit(
+    configured: FakeEmbedder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    build(configured)
+    llm = with_llm(monkeypatch, LLMError("The model call failed after 3 attempts: HTTP 503"))
+    app = run_app()
+
+    ask(app, "   ")  # empty: rejected before the model
+    ask(app, "How do I declare a path parameter?")  # model failure
+    assert "asked" not in app.session_state
+
+    llm.reply = "INSUFFICIENT_EVIDENCE"
+    ask(app, "How do I declare a path parameter?")
+    assert app.session_state["asked"] == 1
+
+
 def test_empty_question_shows_a_warning(configured: FakeEmbedder) -> None:
     build(configured)
     app = run_app()

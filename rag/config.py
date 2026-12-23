@@ -85,6 +85,9 @@ class Settings(BaseSettings):
     chunk_size: int = Field(default=1200, gt=0, le=8000)
     chunk_overlap: int = Field(default=150, ge=0)
 
+    # HTTP API (api/): browser origins allowed to call it, comma-separated. Empty allows none.
+    allowed_origins: str = ""
+
     @model_validator(mode="after")
     def _check_chunking(self) -> Self:
         validate_chunking(self.chunk_size, self.chunk_overlap)

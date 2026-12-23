@@ -1,0 +1,45 @@
+name: Image
+
+# Builds the API image and checks that it starts and answers /health. Nothing is
+# pushed: the image is only built and run on the runner.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the image
+        run: docker build -t rag-api .
+
+      - name: Start the container
+        # Runs with no network, as a cold start on Cloud Run should need none.
+        run: docker run -d --name rag-api --network none -e PORT=8080 rag-api
+
+      - name: Wait for /health
+        run: |
+          for _ in $(seq 1 60); do
+            if docker exec rag-api python -c \
+              "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=2)"; then
+              echo "Healthy."
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "The API did not become healthy within 120 seconds."
+          docker logs rag-api
+          exit 1
+
+      - name: Stop the container
+        if: always()
+        run: |
+          docker logs rag-api 2>&1 | tail -n 50
+          docker rm -f rag-api
