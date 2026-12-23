@@ -43,6 +43,9 @@ CREATE TABLE IF NOT EXISTS chunks (
     PRIMARY KEY (document_id, position)
 );
 ALTER TABLE chunks ADD COLUMN IF NOT EXISTS image integer;
+ALTER TABLE chunks ADD COLUMN IF NOT EXISTS page integer;
+ALTER TABLE chunks ADD COLUMN IF NOT EXISTS page_end integer;
+ALTER TABLE chunks ADD COLUMN IF NOT EXISTS summary boolean NOT NULL DEFAULT false;
 CREATE TABLE IF NOT EXISTS images (
     document_id text NOT NULL REFERENCES documents (id) ON DELETE CASCADE,
     number integer NOT NULL CHECK (number > 0),
@@ -69,6 +72,9 @@ class StoredChunk:
     text: str
     vector: list[float]
     image: int | None = None  # number of the image this text describes
+    page: int | None = None  # first and last PDF page; None for uploads older than the column
+    page_end: int | None = None
+    summary: bool = False  # written by the model about the pages above
 
 
 @dataclass(frozen=True)
@@ -120,6 +126,11 @@ class DocumentStore(Protocol):
         ...
 
 
+def sections(chunks: Sequence[StoredChunk]) -> int:
+    """The document's own chunks, the number users see; summaries are extra."""
+    return sum(not c.summary for c in chunks)
+
+
 def encode_vector(vector: Sequence[float]) -> bytes:
     return array("f", vector).tobytes()
 
@@ -167,13 +178,24 @@ class PostgresStore:
                 "INSERT INTO documents"
                 " (id, filename, created_at, last_used_at, chunk_count, overview, size)"
                 " VALUES (%s, %s, %s, %s, %s, %s, %s)",
-                (document_id, filename, now, now, len(chunks), overview, size),
+                (document_id, filename, now, now, sections(chunks), overview, size),
             )
             cur.executemany(
-                "INSERT INTO chunks (document_id, position, heading, text, embedding, image)"
-                " VALUES (%s, %s, %s, %s, %s, %s)",
+                "INSERT INTO chunks"
+                " (document_id, position, heading, text, embedding, image, page, page_end,"
+                " summary) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
                 [
-                    (document_id, c.position, c.heading, c.text, vector, c.image)
+                    (
+                        document_id,
+                        c.position,
+                        c.heading,
+                        c.text,
+                        vector,
+                        c.image,
+                        c.page,
+                        c.page_end,
+                        c.summary,
+                    )
                     for c, vector in zip(chunks, vectors, strict=True)
                 ],
             )
@@ -225,15 +247,15 @@ class PostgresStore:
             if row is None:
                 return None
             rows = conn.execute(
-                "SELECT position, heading, text, embedding, image FROM chunks"
-                " WHERE document_id = %s ORDER BY position",
+                "SELECT position, heading, text, embedding, image, page, page_end, summary"
+                " FROM chunks WHERE document_id = %s ORDER BY position",
                 (document_id,),
             ).fetchall()
         return StoredDocument(
             filename=row[0],
             chunks=[
-                StoredChunk(position, heading, text, decode_vector(embedding), image)
-                for position, heading, text, embedding, image in rows
+                StoredChunk(position, heading, text, decode_vector(embedding), *rest)
+                for position, heading, text, embedding, *rest in rows
             ],
         )
 

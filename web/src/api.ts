@@ -8,6 +8,9 @@ export type SearchHit = {
   score: number
   method: string
   image?: string | null // path of the preview, when the passage describes an image
+  page?: number | null // first and last page, for a PDF
+  page_end?: number | null
+  summary?: boolean // written by the AI about those pages, not a quote
 }
 
 export type Citation = {
@@ -17,6 +20,9 @@ export type Citation = {
   heading: string
   text: string
   image?: string | null // path of the preview, when the passage describes an image
+  page?: number | null // first and last page, for a PDF
+  page_end?: number | null
+  summary?: boolean // written by the AI about those pages, not a quote
 }
 
 export type AskResponse = {
@@ -26,6 +32,10 @@ export type AskResponse = {
   tokens: number
   seconds: number
   cost: number | null
+  // Missing from answers saved before these fields existed.
+  withheld?: boolean // an answer was written, but it failed a check
+  check?: 'supported' | 'partly' | 'unchecked' | null // do the sources support the claims? null: not asked
+  unsupported?: string[] // the claims they do not support, when 'partly'
 }
 
 export type Overview = {
@@ -74,13 +84,15 @@ const UPLOAD_TIMEOUT_MS = 300_000
 const BASE = (import.meta.env.VITE_API_URL ?? '').replace(/\/+$/, '')
 
 export const imageUrl = (path: string) => BASE + path
-export const fileUrl = (id: string) => `${BASE}/documents/${encodeURIComponent(id)}/file`
+// Browsers' PDF viewers open at the page named in the fragment.
+export const fileUrl = (id: string, page?: number) =>
+  `${BASE}/documents/${encodeURIComponent(id)}/file${page ? `#page=${page}` : ''}`
 
 // status 0: the request never got an HTTP answer (network failure or timeout).
 export class ApiError extends Error {
   readonly status: number
   constructor(status: number, message: string) {
-    super(message)
+    super(status ? `${message} (Error ${status})` : message)
     this.name = 'ApiError'
     this.status = status
   }
@@ -112,12 +124,20 @@ export function errorMessage(status: number, detail: unknown, retryAfter: string
       const wait = retryAfter && secs > 0 ? `in ${secs} s` : 'in a minute'
       return `Too many requests in the last minute. Try again ${wait}.`
     }
+    case 404:
+      return text || 'This was not found. It may have expired or been deleted.'
+    case 413:
+      return text || 'The request is too large.'
+    case 500:
+      return 'Something went wrong on the server. Try again in a moment.'
     case 502:
       return `The model provider failed to write an answer. ${text || 'Try again in a moment.'}`
     case 503:
       return text || 'This service is unavailable right now.'
+    case 504:
+      return 'The server took too long to answer. Try again in a moment.'
     default:
-      return `The server returned an error (HTTP ${status}).${text ? ` ${text}` : ''}`
+      return text || 'The server could not handle this request.'
   }
 }
 
@@ -139,30 +159,38 @@ export function uploadErrorMessage(status: number, detail: unknown, retryAfter: 
   }
 }
 
+async function readJson(res: Response): Promise<unknown> {
+  return res.status === 204 ? undefined : res.json()
+}
+
+const CUT = 'The connection was lost before the answer was complete. Try again.'
+
 async function request<T>(
   path: string,
   init: RequestInit,
   timeoutMs: number,
   describe: typeof errorMessage = errorMessage,
+  read: (res: Response) => Promise<unknown> = readJson,
 ): Promise<T> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
-  let res: Response
+  let message = 'Could not reach the server. Check your connection and try again.'
   try {
-    res = await fetch(BASE + path, { ...init, signal: controller.signal })
-  } catch {
-    throw controller.signal.aborted
-      ? new ApiError(0, `The server did not answer within ${timeoutMs / 1000} s. Try again.`)
-      : new ApiError(0, 'Could not reach the server. Check your connection and try again.')
+    const res = await fetch(BASE + path, { ...init, signal: controller.signal })
+    message = CUT // from here on the server was reached
+    if (!res.ok) {
+      const body: unknown = await res.json().catch(() => null)
+      const detail = body && typeof body === 'object' && 'detail' in body ? body.detail : null
+      throw new ApiError(res.status, describe(res.status, detail, res.headers.get('Retry-After')))
+    }
+    return (await read(res)) as T
+  } catch (err) {
+    if (err instanceof ApiError) throw err
+    if (controller.signal.aborted) message = `The server did not answer within ${timeoutMs / 1000} s. Try again.`
+    throw new ApiError(0, message)
   } finally {
     clearTimeout(timer)
   }
-  if (!res.ok) {
-    const body: unknown = await res.json().catch(() => null)
-    const detail = body && typeof body === 'object' && 'detail' in body ? body.detail : null
-    throw new ApiError(res.status, describe(res.status, detail, res.headers.get('Retry-After')))
-  }
-  return (res.status === 204 ? undefined : await res.json()) as T
 }
 
 export function health(): Promise<{ status: string }> {
@@ -175,10 +203,47 @@ export function search(q: string, documentId?: string, k = SEARCH_K): Promise<Se
   return request(`/search?${params}`, {}, SEARCH_TIMEOUT_MS)
 }
 
-export function ask(question: string, documentId?: string, history: Turn[] = []): Promise<AskResponse> {
+type StreamLine =
+  | { type: 'text'; text: string }
+  | { type: 'answer'; answer: AskResponse }
+  | { type: 'error'; status: number; detail: string }
+
+const NDJSON = 'application/x-ndjson'
+
+// Reads the lines of a streamed answer. The draft is not checked yet: only the returned answer is.
+async function readStream(res: Response, onDraft: (draft: string) => void): Promise<unknown> {
+  // A server without streaming, or a proxy in between, answers with plain JSON.
+  if (!res.body || !res.headers.get('Content-Type')?.includes(NDJSON)) return res.json()
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let draft = ''
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) throw new ApiError(0, CUT) // ended without an answer line
+    buffer += decoder.decode(value, { stream: true })
+    const lines = buffer.split('\n')
+    buffer = lines.pop() ?? ''
+    for (const text of lines) {
+      const line = JSON.parse(text) as StreamLine
+      if (line.type === 'answer') return line.answer
+      if (line.type === 'error') throw new ApiError(line.status, errorMessage(line.status, line.detail))
+      draft += line.text
+    }
+    onDraft(draft)
+  }
+}
+
+export function ask(
+  question: string,
+  documentId?: string,
+  history: Turn[] = [],
+  onDraft: (draft: string) => void = () => {},
+): Promise<AskResponse> {
   // undefined fields are left out of the JSON
   const body = JSON.stringify({ question, document_id: documentId, history: history.length ? history : undefined })
-  return request('/ask', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }, ASK_TIMEOUT_MS)
+  const headers = { 'Content-Type': 'application/json', Accept: NDJSON }
+  return request('/ask', { method: 'POST', headers, body }, ASK_TIMEOUT_MS, errorMessage, (res) => readStream(res, onDraft))
 }
 
 export function deleteDocument(id: string): Promise<void> {

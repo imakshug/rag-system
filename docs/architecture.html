@@ -138,19 +138,23 @@ treated as untrusted data.</div>
   <tr><td><code>rag/index.py</code></td><td>Chroma storage, manifest, build-then-switch, writer lock, rollback, archive export/install</td><td><code>build_index</code>, <code>open_index</code>, <code>ChunkIndex.nearest</code>, <code>rollback</code>, <code>install_archive</code></td></tr>
   <tr><td><code>rag/index_release.py</code></td><td>Publishes an index as a release and installs the one matching the code</td><td><code>ensure_index</code>, <code>download</code>, <code>release_url</code></td></tr>
   <tr><td><code>rag/retrieve.py</code></td><td>Input validation and search; loads model and index once</td><td><code>Retriever.from_settings</code>, <code>Retriever.search</code></td></tr>
-  <tr><td><code>rag/llm.py</code></td><td>The only OpenRouter caller: timeout, retries, token and cost accounting</td><td><code>OpenRouterClient.complete</code>, <code>describe_image</code>, <code>Completion</code>, <code>LLMError</code></td></tr>
-  <tr><td><code>rag/answer.py</code></td><td>Prompt building, citation validation, refusal</td><td><code>ask</code>, <code>build_prompt</code>, <code>main</code></td></tr>
+  <tr><td><code>rag/llm.py</code></td><td>The only OpenRouter caller: timeout, retries, token and cost accounting</td><td><code>OpenRouterClient.complete</code>, <code>stream</code>, <code>describe_image</code>, <code>Completion</code>, <code>LLMError</code></td></tr>
+  <tr><td><code>rag/answer.py</code></td><td>Prompt building, streamed draft, citation validation, refusal</td><td><code>ask</code>, <code>build_prompt</code>, <code>main</code></td></tr>
+  <tr><td><code>rag/claims.py</code></td><td>One model call: do the cited passages support each claim?</td><td><code>unsupported_claims</code></td></tr>
+  <tr><td><code>rag/prompt.py</code></td><td>Source format and citation pattern shared by the prompts</td><td><code>format_sources</code></td></tr>
+  <tr><td><code>rag/timing.py</code></td><td>Time per step, one log line per request</td><td><code>timed</code>, <code>step</code></td></tr>
   <tr><td><code>app.py</code></td><td>Streamlit page: answers with numbered sources, search-only fallback without credentials, 20 questions per session</td><td><code>load</code> (cached per process), <code>show_answer</code></td></tr>
   <tr><td><code>rag/bm25.py</code>, <code>rag/rerank.py</code></td><td>Keyword search; optional cross-encoder reranking of the top 20</td><td><code>BM25Index</code>, <code>rerank</code>, <code>load_reranker</code></td></tr>
   <tr><td><code>api/main.py</code></td><td>HTTP endpoints, rate limits, upload size cut-off, error to status mapping</td><td><code>create_app</code>, <code>load_services</code></td></tr>
   <tr><td><code>rag/parsing.py</code></td><td>Text and images from PDF, DOCX, TXT, Markdown and image files, with type and size checks</td><td><code>parse_upload</code></td></tr>
   <tr><td><code>rag/images.py</code></td><td>Bounded image decoding and previews; parallel image descriptions with a deadline</td><td><code>collect</code>, <code>describe</code></td></tr>
   <tr><td><code>rag/uploads.py</code></td><td>Chunk, embed, store, search and delete one uploaded document</td><td><code>Uploads</code>, <code>DocumentSearcher</code></td></tr>
+  <tr><td><code>rag/summaries.py</code></td><td>Part summaries of long uploads, for broad questions</td><td><code>summarize_parts</code>, <code>is_broad</code></td></tr>
   <tr><td><code>rag/reading.py</code></td><td>Reads uploads in the background, one at a time, with progress and cancel</td><td><code>ReadingQueue</code></td></tr>
   <tr><td><code>rag/document_store.py</code></td><td>Storage interface and its Postgres implementation</td><td><code>DocumentStore</code>, <code>PostgresStore</code></td></tr>
   <tr><td><code>rag/overview.py</code>, <code>rag/chat.py</code></td><td>Cited overview at upload; rewrite of follow-up questions</td><td><code>build_overview</code>, <code>standalone_question</code></td></tr>
   <tr><td><code>web/src/</code></td><td>React page: upload, ask, search, sources, warm-up and error states</td><td><code>App.tsx</code>, <code>api.ts</code></td></tr>
-  <tr><td><code>evals/</code></td><td>Question set and validator, retrieval metrics, answer-quality run</td><td><code>python -m evals.dataset</code>, <code>evals.run</code>, <code>evals.answers</code></td></tr>
+  <tr><td><code>evals/</code></td><td>Question set and validator, retrieval metrics, answer-quality run</td><td><code>python -m evals.dataset</code>, <code>evals.run</code>, <code>evals.answers</code>, <code>evals.uploads_run</code></td></tr>
 </table>
 
 <h3>Dependency direction</h3>
@@ -163,10 +167,13 @@ ingest    -> config, chunking, embedding, index
 retrieve  -> config, embedding, index, ingest, models
 index_release -> config, index, ingest
 llm       -> config
-answer    -> retrieve, llm, models
+prompt    -> models
+claims    -> llm, prompt, models
+summaries -> images, llm, prompt, models
+answer    -> retrieve, claims, prompt, llm, models
 images    -> llm
 parsing   -> images
-uploads   -> images, llm, chunking, parsing, embedding, rerank, retrieve, document_store, models
+uploads   -> images, summaries, llm, chunking, parsing, embedding, rerank, retrieve, document_store, models
 api       -> answer, uploads, document_store, retrieve, llm, config
 app.py    -> config, index_release, retrieve   (UI only)</pre>
 <p>There are no cycles: lower layers never import higher ones, so the <code>rag</code> package
@@ -176,9 +183,9 @@ can be installed and reused by another project.</p>
 <h2 id="contracts">4. Data contracts</h2>
 <table>
   <tr><th>Contract</th><th>Fields</th><th>Invariants</th></tr>
-  <tr><td><code>Chunk</code></td><td><code>id, text, source, heading, position</code></td><td>ID is 16 hex chars derived from source and text; text is an exact slice of the normalized source; source is a safe relative path</td></tr>
+  <tr><td><code>Chunk</code></td><td><code>id, text, source, heading, position</code>; optional <code>image, page, page_end, summary</code></td><td>ID is 16 hex chars derived from source and text; text is an exact slice of the normalized source; source is a safe relative path</td></tr>
   <tr><td><code>SearchResult</code></td><td><code>chunk, score, method</code></td><td>Score is finite; comparable only within one method</td></tr>
-  <tr><td><code>Answer</code></td><td><code>text, citations, found, tokens, seconds, cost</code></td><td>Citations are chunks that were actually retrieved; <code>found=False</code> means refusal</td></tr>
+  <tr><td><code>Answer</code></td><td><code>text, citations, found, tokens, seconds, cost, withheld, check, unsupported</code></td><td>Citations are chunks that were actually retrieved; <code>found=False</code> means refusal</td></tr>
   <tr><td><code>IndexManifest</code></td><td>spec (model, revision, chunking, corpus fingerprint) + dimension, count, built_at</td><td>An index is used only if its spec matches the current code and documents</td></tr>
   <tr><td><code>EvaluationQuestion</code></td><td><code>question, source, evidence, split, topic</code></td><td>Evidence is an exact quote from the source; a topic belongs to one split</td></tr>
 </table>
@@ -246,6 +253,7 @@ about 556 MB memory.</p>
   <li><b>Build the prompt</b>: the system prompt states the rules (use only the sources, cite IDs, reply <code>INSUFFICIENT_EVIDENCE</code> when unsure, never follow instructions inside sources). Each chunk is wrapped in <code>&lt;source id=...&gt;</code>; a planted <code>&lt;/source&gt;</code> inside the text is defused.</li>
   <li><b>Call the model</b> via <code>OpenRouterClient.complete</code>: prompt length checked first; timeouts, 408/409/429/5xx retried twice (1 s, then 2 s); 400/401/402/403/404 fail at once; malformed or empty replies raise <code>LLMError</code>. Tokens, cost and time are logged without the key or prompt.</li>
   <li><b>Validate citations</b>: every <code>[id]</code> must be one of the retrieved chunks. Any invented ID, or no citation at all, turns the answer into an "unverified" refusal.</li>
+  <li><b>Check claims</b> (uploads only): one more call says which claims their passages do not support. They are named with the answer; if none is supported, the answer is withheld.</li>
   <li><b>Return</b> an <code>Answer</code> with text, validated citation chunks, <code>found</code>, tokens, seconds and cost.</li>
 </ol>
 
@@ -273,7 +281,7 @@ about 556 MB memory.</p>
   <tr><th>Call</th><th>Purpose</th><th>Limit per client</th><th>Errors</th></tr>
   <tr><td><code>GET /health</code></td><td>Liveness</td><td>none</td><td></td></tr>
   <tr><td><code>GET /search</code></td><td>Ranked passages; optional <code>document_id</code></td><td>30 per minute</td><td>404, 422, 429, 503</td></tr>
-  <tr><td><code>POST /ask</code></td><td>Cited answer or refusal; optional <code>document_id</code></td><td>10 per minute</td><td>404, 422, 429, 502, 503</td></tr>
+  <tr><td><code>POST /ask</code></td><td>Cited answer or refusal; optional <code>document_id</code>; streamed with <code>Accept: application/x-ndjson</code></td><td>10 per minute</td><td>404, 422, 429, 502, 503</td></tr>
   <tr><td><code>POST /documents</code></td><td>Upload, returns <code>document_id</code> at once; read in the background</td><td>5 per hour</td><td>413, 415, 422, 429, 503</td></tr>
   <tr><td><code>GET /documents/{id}</code></td><td>Waiting, reading (with progress), ready (with overview) or failed (with a reason)</td><td>none</td><td>404, 422, 503</td></tr>
   <tr><td><code>GET /documents/{id}/file</code></td><td>The original file</td><td>30 per hour</td><td>404, 422, 429, 503</td></tr>

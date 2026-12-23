@@ -105,10 +105,17 @@ def test_upload_round_trip(store: PostgresStore) -> None:
     assert "blue folder" in hits[0].chunk.text
 
 
+IMAGE_CHUNKS = [
+    StoredChunk(0, "image 1", "t", [1.0], 1, 2, 3),
+    StoredChunk(1, "Summary of pages 2-3", "s", [1.0], None, 2, 3, True),
+]
+
+
 def test_image_previews_are_stored_and_cascade(store: PostgresStore, url: str) -> None:
-    store.add("doc1", "a.png", [StoredChunk(0, "image 1", "t", [1.0], 1)], NOW, images=[b"jpeg"])
-    found = store.open("doc1", NOW, NOW)
-    assert found is not None and found.chunks[0].image == 1
+    store.add("doc1", "a.png", IMAGE_CHUNKS, NOW, images=[b"jpeg"])
+    found, counted = store.open("doc1", NOW, NOW), store.summary("doc1", NOW)
+    assert found is not None and found.chunks == IMAGE_CHUNKS
+    assert counted is not None and counted.chunks == 1  # a part summary is not counted
     assert store.image("doc1", 1, NOW) == b"jpeg"
     assert store.image("doc1", 2, NOW) is None
     assert store.image("doc1", 1, NOW + timedelta(days=1)) is None

@@ -66,6 +66,7 @@ def make(vision: FakeVision | None) -> tuple[Uploads, FakeDocumentStore]:
 def test_pdf_images_are_tagged_by_page() -> None:
     parsed = parse_upload("a.pdf", pdf_with("red", "blue"))
     assert [i.label for i in parsed.images] == ["page 1, image 1", "page 2, image 1"]
+    assert [i.page for i in parsed.images] == [1, 2]
     assert parsed.text.strip() == ""  # an image-only PDF is accepted for the model to read
 
 

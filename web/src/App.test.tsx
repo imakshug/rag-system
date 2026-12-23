@@ -120,6 +120,112 @@ describe('App', () => {
     expect((document.getElementById('t1-source-1') as HTMLDetailsElement).open).toBe(true)
   })
 
+  it.each<[Partial<AskResponse>, RegExp]>([
+    [{ check: 'supported' }, /checked each claim against its source/],
+    [{ check: 'partly', unsupported: ['Boil it for **nine** minutes <b>now</b>'] }, /Not backed by the sources shown/],
+    [{ check: 'unchecked' }, /were not checked against the sources/],
+  ])('says how the claims were checked (%#)', async (fields, message) => {
+    mockApi({ '/health': healthy, '/ask': () => json({ ...answer, ...fields }) })
+    render(<App />)
+    await askQuestion()
+    expect(await screen.findByText(message)).toBeTruthy()
+    const box = screen.queryByRole('complementary', { name: 'Claim check' })
+    expect(box === null).toBe(fields.check === 'supported')
+    if (fields.unsupported) expect(box!.querySelector('li')?.textContent).toBe('Boil it for nine minutes <b>now</b>')
+  })
+
+  it('does not call a withheld answer "not in the document"', async () => {
+    mockApi({ '/health': healthy, '/ask': () => json({ ...answer, text: 'Could not be verified.', found: false, withheld: true, citations: [] }) })
+    render(<App />)
+    await askQuestion()
+    expect(await screen.findByRole('heading', { name: 'Answer not shown' })).toBeTruthy()
+  })
+
+  it('says that a summary is not a quote', async () => {
+    const [one, two] = answer.citations
+    const summary = { ...one, heading: 'Summary of pages 1-12', page: 1, page_end: 12, summary: true }
+    mockApi({ '/health': healthy, '/ask': () => json({ ...answer, citations: [summary, two] }) })
+    render(<App />)
+    await askQuestion()
+    const card = (await screen.findByText('Summary of pages 1-12')).closest('details')!
+    expect(card.textContent).toContain('It is not a quote.')
+    expect(screen.getAllByText(/It is not a quote/)).toHaveLength(1)
+  })
+
+  it('names the page of a PDF source and links to it', async () => {
+    const [one, two] = answer.citations
+    mockApi({
+      '/health': healthy,
+      '/ask': () => json({ ...answer, citations: [{ ...one, page: 42, page_end: 42 }, { ...two, page: 42, page_end: 43 }] }),
+    })
+    render(<App />)
+    await askQuestion()
+    expect(await screen.findByText(/path-params\.md, page 42$/)).toBeTruthy()
+    expect(screen.getByText(/path-params\.md, pages 42-43$/)).toBeTruthy()
+    const [link] = screen.getAllByText('Open page 42')
+    expect(link.getAttribute('href')).toBe(`http://api.test/documents/${stored.id}/file#page=42`)
+  })
+
+  describe('streamed answers', () => {
+    const encode = (line: object) => new TextEncoder().encode(JSON.stringify(line) + '\n')
+
+    // A response the test writes to by hand.
+    function stream() {
+      let out!: ReadableStreamDefaultController<Uint8Array>
+      const body = new ReadableStream<Uint8Array>({ start: (controller) => void (out = controller) })
+      const response = new Response(body, { headers: { 'Content-Type': 'application/x-ndjson' } })
+      return { response, send: (line: object) => out.enqueue(encode(line)), out }
+    }
+
+    async function ask() {
+      const s = stream()
+      let calls = 0
+      const fetchMock = mockApi({ '/health': healthy, '/ask': () => (calls++ ? json(answer) : s.response) })
+      render(<App />)
+      await askQuestion()
+      s.send({ type: 'text', text: 'Declare **it' })
+      s.send({ type: 'text', text: '** <b>here' })
+      return { ...s, fetchMock }
+    }
+
+    it('shows the draft as unchecked, then replaces it with the answer', async () => {
+      const { send, fetchMock } = await ask()
+      expect(await screen.findByText('Draft, still being checked against the document')).toBeTruthy()
+      const draft = document.querySelector('.draft .answer-text')!
+      expect(draft.textContent).toBe('Declare it <b>here')
+      expect(screen.queryByRole('heading', { name: 'Answer' })).toBeNull()
+      expect(new Headers(fetchMock.mock.calls[1][1]?.headers).get('Accept')).toBe('application/x-ndjson')
+
+      send({ type: 'answer', answer })
+      await screen.findByRole('heading', { name: 'Answer' })
+      expect(document.querySelector('.draft')).toBeNull()
+      expect(screen.getAllByRole('link', { name: 'Source 1' })).toHaveLength(1)
+    })
+
+    it('removes a draft that fails the check', async () => {
+      const { send } = await ask()
+      await screen.findByText(/still being checked/)
+      const text = 'The answer could not be verified against the document, so it is not shown.'
+      send({ type: 'answer', answer: { ...answer, found: false, citations: [], text } })
+      expect(await screen.findByText(text)).toBeTruthy()
+      expect(document.body.textContent).not.toContain('Declare')
+    })
+
+    it.each([
+      ['an error line', (s: ReturnType<typeof stream>) => s.send({ type: 'error', status: 502, detail: 'It stopped.' }), /failed to write an answer\. It stopped\./],
+      ['an early end', (s: ReturnType<typeof stream>) => s.out.close(), /connection was lost before the answer was complete/],
+      ['a cut connection', (s: ReturnType<typeof stream>) => s.out.error(new TypeError('network')), /connection was lost before the answer was complete/],
+    ])('shows %s with Try again, and the retry works', async (_name, end, message) => {
+      const s = await ask()
+      await screen.findByText(/still being checked/)
+      end(s)
+      expect(await screen.findByText(message, { selector: 'p:not([role=status])' })).toBeTruthy()
+      expect(document.body.textContent).not.toContain('Declare')
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+      expect(await screen.findByRole('heading', { name: 'Answer' })).toBeTruthy()
+    })
+  })
+
   it('shows the refusal text when found is false', async () => {
     const refusal = 'The FastAPI documentation I searched does not contain enough evidence to answer this.'
     mockApi({
@@ -165,7 +271,7 @@ describe('App', () => {
     render(<App />)
     await askQuestion()
     expect(
-      await screen.findByText('The question was not accepted: question: String should have at most 1000 characters', {
+      await screen.findByText('The question was not accepted: question: String should have at most 1000 characters (Error 422)', {
         selector: 'p:not([role=status])',
       }),
     ).toBeTruthy()
@@ -301,7 +407,7 @@ describe('App', () => {
     mockApi({ '/health': healthy, '/documents': () => json({ detail: 'The file is larger than 50 MB.' }, 413) })
     render(<App />)
     await uploadFile()
-    expect(await screen.findByText('The file was not accepted: The file is larger than 50 MB.')).toBeTruthy()
+    expect(await screen.findByText('The file was not accepted: The file is larger than 50 MB. (Error 413)')).toBeTruthy()
     expect(screen.getByRole('button', { name: /Drop a document or image here/ })).toBeTruthy()
   })
 
@@ -401,7 +507,7 @@ describe('App', () => {
     expect(preview.hidden).toBe(true)
   })
 
-  it('sends the last turns with a follow-up, keeps them across a reload and clears them on New chat', async () => {
+  it('sends the last turns with a follow-up, keeps them across a reload, and New chat closes the document', async () => {
     const bodies: { question: string; history?: unknown[] }[] = []
     mockApi({
       '/health': healthy,
@@ -426,8 +532,12 @@ describe('App', () => {
     expect(screen.getAllByRole('heading', { name: 'Answer' })).toHaveLength(6)
     fireEvent.click(screen.getByRole('button', { name: 'New chat' }))
     expect(screen.queryByRole('heading', { name: 'Answer' })).toBeNull()
-    await askQuestion('fresh')
-    await screen.findByRole('heading', { name: 'Answer' })
-    expect(bodies[6].history).toBeUndefined()
+    expect(screen.queryByRole('heading', { name: 'About this document' })).toBeNull()
+    expect(screen.getByRole('heading', { name: 'What do you want to read?' })).toBeTruthy()
+
+    cleanup()
+    render(<App />)
+    expect(screen.queryByRole('heading', { name: 'Chatting with' })).toBeNull()
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'New chat' }).disabled).toBe(true)
   })
 })

@@ -8,7 +8,8 @@ Images are only extracted here; `rag.uploads` has them described.
 
 import io
 import zipfile
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
+from itertools import accumulate
 
 from rag.images import (
     DocumentImage,
@@ -27,6 +28,7 @@ MAX_DOCX_UNCOMPRESSED_BYTES = 150_000_000
 IMAGE_FORMATS = {".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG", ".webp": "WEBP"}
 EXTENSIONS = (".pdf", ".docx", ".txt", ".md", *IMAGE_FORMATS)
 
+PAGE_BREAK = "\n\n"
 _PDF_MAGIC = b"%PDF-"
 _ZIP_MAGIC = b"PK\x03\x04"
 
@@ -48,6 +50,7 @@ class ParsedDocument:
     text: str
     pages: int | None  # PDFs only
     images: tuple[DocumentImage, ...] = ()
+    page_starts: tuple[int, ...] = ()  # offset in `text` of each page's first character
 
 
 def check_upload(filename: str, data: bytes) -> str:
@@ -73,8 +76,6 @@ def parse_upload(filename: str, data: bytes) -> ParsedDocument:
         parsed = _parse_image(data, IMAGE_FORMATS[extension])
     else:
         parsed = ParsedDocument(_parse_text(data), None)
-    # PDF text can contain NUL characters, which Postgres rejects.
-    parsed = replace(parsed, text=parsed.text.replace("\x00", ""))
     if not parsed.text.strip() and not parsed.images:
         raise UploadError("No text or usable images were found in this file.")
     return parsed
@@ -97,12 +98,21 @@ def _parse_pdf(data: bytes) -> ParsedDocument:
         pages = len(reader.pages)
         if pages > MAX_PDF_PAGES:
             raise FileTooLargeError(f"The PDF has {pages} pages; the limit is {MAX_PDF_PAGES}.")
-        text = "\n\n".join(page.extract_text() or "" for page in reader.pages)
+        # Postgres rejects NUL. Line endings are unified here, before offsets are taken.
+        texts = [
+            (page.extract_text() or "")
+            .replace("\x00", "")
+            .replace("\r\n", "\n")
+            .replace("\r", "\n")
+            for page in reader.pages
+        ]
     except (PyPdfError, ValueError, KeyError, TypeError) as err:
         if isinstance(err, UploadError):
             raise
         raise UploadError("The PDF could not be read; it may be damaged.") from err
-    return ParsedDocument(text, pages, tuple(collect(pdf_candidates(reader.pages))))
+    starts = tuple(accumulate((len(t) + len(PAGE_BREAK) for t in texts[:-1]), initial=0))
+    images = tuple(collect(pdf_candidates(reader.pages)))
+    return ParsedDocument(PAGE_BREAK.join(texts), pages, images, starts)
 
 
 def _parse_image(data: bytes, expected: str) -> ParsedDocument:

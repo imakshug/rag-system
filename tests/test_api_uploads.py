@@ -1,5 +1,6 @@
 """HTTP API tests for document uploads, with a fake store, embedder and model."""
 
+import re
 from collections.abc import Iterator
 from datetime import UTC, datetime
 
@@ -9,6 +10,7 @@ from fastapi.testclient import TestClient
 from test_api import CHUNK, FakeLLM, FakeRetriever
 
 from api.main import UPLOAD_LIMIT, UPLOADS_OFF, Services, create_app
+from rag.claims import CHECK_PROMPT
 from rag.config import Settings
 from rag.llm import Completion
 from rag.parsing import MAX_UPLOAD_BYTES
@@ -20,13 +22,21 @@ DOC = b"# Cooking\n\nBoil pasta for nine minutes.\n\n## Storage\n\nKeep basil in
 class CitingLLM(FakeLLM):
     """Cites the first source it is shown, so the test sees which chunks were searched."""
 
+    verdict = '{"supported": [1], "unsupported": []}'
+
     def complete(self, system: str, user: str) -> Completion:
-        self.text = f"Answer [{user.split('<source id="')[1][:16]}]."
+        if system == CHECK_PROMPT:
+            self.text = self.verdict
+            return super().complete(system, user)
+        _, found, source = user.partition('<source id="')
+        self.text = f"Answer [{source[:16]}]." if found else "basil?"  # else: a rewrite
         return super().complete(system, user)
 
 
-def make_client(store: FakeDocumentStore | None) -> TestClient:
-    settings = Settings(_env_file=None, search_mode="hybrid", search_rerank=False)
+def make_client(store: FakeDocumentStore | None, check_claims: bool = True) -> TestClient:
+    settings = Settings(
+        _env_file=None, search_mode="hybrid", search_rerank=False, check_claims=check_claims
+    )
     uploads = Uploads(store, FakeEmbedder(), 1200, 0) if store is not None else None
     return TestClient(
         create_app(settings, lambda _s: Services(FakeRetriever(), CitingLLM(), uploads))
@@ -58,6 +68,34 @@ def test_upload_then_ask_and_search_use_the_document(client: TestClient) -> None
     assert {h["source"] for h in hits} == {"recipes.md"}
     # Without an id the FastAPI docs are used as before.
     assert client.get("/search", params={"q": "basil"}).json()[0]["id"] == CHUNK.id
+
+
+def test_each_request_logs_its_steps_without_content(
+    client: TestClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO")
+    document_id = upload(client, "recipes.md", DOC)["document_id"]
+    history = [{"question": "secret-q", "answer": "secret-a"}]
+    body = {"question": "basil?", "document_id": document_id, "history": history}
+    client.post("/ask", json=body)
+    client.get("/search", params={"q": "basil", "document_id": document_id})
+    client.get("/search", params={"q": "basil", "document_id": "A" * 22})
+    lines = [r.getMessage() for r in caplog.records if r.name == "rag.timing"]
+    assert [re.sub(r"\d+\.\d\d", "N", line) for line in lines] == [
+        "ask status=ok seconds=N rewrite=N vector=N bm25=N model=N check=N",
+        "search status=ok seconds=N vector=N bm25=N",
+        "search status=DocumentNotFoundError seconds=N load=N",
+    ]
+    ours = [r.getMessage() for r in caplog.records if r.name.startswith(("rag", "api"))]
+    assert not re.search(f"basil|pasta|secret|{document_id}", " ".join(ours))
+
+
+@pytest.mark.parametrize(("on", "check"), [(True, "supported"), (False, None)])
+def test_claim_check_is_one_setting(on: bool, check: str | None) -> None:
+    with make_client(FakeDocumentStore(), check_claims=on) as c:
+        document_id = upload(c, "recipes.md", DOC)["document_id"]
+        body = c.post("/ask", json={"question": "basil?", "document_id": document_id}).json()
+    assert (body["check"], body["tokens"]) == (check, 30 if on else 15)
 
 
 def test_unknown_document_is_404(client: TestClient) -> None:

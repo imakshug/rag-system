@@ -8,6 +8,7 @@ import bisect
 import hashlib
 import re
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from rag.models import Chunk
@@ -218,8 +219,17 @@ def validate_chunking(chunk_size: int, chunk_overlap: int) -> None:
         raise ValueError("chunk overlap must be at least 0 and smaller than chunk size")
 
 
-def chunk_document(source: str, body: str, chunk_size: int, chunk_overlap: int) -> list[Chunk]:
+def chunk_document(
+    source: str,
+    body: str,
+    chunk_size: int,
+    chunk_overlap: int,
+    page_starts: Sequence[int] = (),
+) -> list[Chunk]:
     """Split a prepared document body into chunks no longer than `chunk_size` characters.
+
+    `page_starts` holds the offset in `body` where each page begins, for documents that
+    have pages; it only labels the chunks and never moves their boundaries.
 
     IDs depend on the source, the chunk text and how often that exact text appeared
     earlier in the same document, so editing one section leaves other chunks' IDs
@@ -243,6 +253,8 @@ def chunk_document(source: str, body: str, chunk_size: int, chunk_overlap: int) 
                     source=source,
                     heading=section.heading,
                     position=len(chunks),
+                    page=bisect.bisect_right(page_starts, a) or None,
+                    page_end=bisect.bisect_right(page_starts, b - 1) or None,
                 )
             )
             seen[text] += 1

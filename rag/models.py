@@ -8,7 +8,10 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 _CHUNK_ID = re.compile(r"^[0-9a-f]{16}$")
 
-SearchMethod = Literal["vector", "bm25", "hybrid", "rerank"]
+# "summary": every part summary of a document, in order, not ranked.
+SearchMethod = Literal["vector", "bm25", "hybrid", "rerank", "summary"]
+# "partly": some claims are not supported; "unchecked": the check itself failed.
+CheckResult = Literal["supported", "partly", "unchecked"]
 
 
 class Chunk(BaseModel):
@@ -22,6 +25,9 @@ class Chunk(BaseModel):
     heading: str = Field(description="Heading path such as 'Request Files > Import File'")
     position: int = Field(ge=0, description="Order of the chunk within its document")
     image: int | None = Field(default=None, ge=1, description="Uploaded image it describes")
+    page: int | None = Field(default=None, ge=1, description="First PDF page it is on")
+    page_end: int | None = Field(default=None, ge=1, description="Last PDF page it is on")
+    summary: bool = Field(default=False, description="Written by the model, not a quote")
 
     @field_validator("id")
     @classmethod
@@ -90,3 +96,6 @@ class Answer(BaseModel):
     tokens: int = Field(ge=0)
     seconds: float = Field(ge=0)
     cost: float | None = Field(default=None, ge=0, description="US dollars, when reported")
+    withheld: bool = Field(default=False, description="Refused because the draft failed a check")
+    check: CheckResult | None = Field(default=None, description="None: not asked for, or refused")
+    unsupported: list[str] = Field(default=[], description="Claims their passages do not back")

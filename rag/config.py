@@ -80,6 +80,10 @@ class Settings(BaseSettings):
     search_rerank: bool = True
     rrf_k: int = Field(default=60, ge=1, le=1000)  # Reciprocal Rank Fusion constant
 
+    # One more model call per answer about an upload: do its passages support each claim?
+    # Off: it hid 6 of 81 correct answers and caught 1 of 3 wrong ones (docs/PLAN.md).
+    check_claims: bool = False
+
     # Chunking, measured in characters.
     # Chosen in Phase 11 on dev questions (see docs/PLAN.md).
     chunk_size: int = Field(default=1200, gt=0, le=8000)

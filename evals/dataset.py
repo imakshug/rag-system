@@ -40,7 +40,7 @@ def dataset_hash(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _json_lines(path: Path) -> list[tuple[int, object]]:
+def json_lines(path: Path) -> list[tuple[int, object]]:
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
     except OSError as err:
@@ -61,7 +61,7 @@ def _json_lines(path: Path) -> list[tuple[int, object]]:
 def load_questions(path: Path = QUESTIONS_FILE) -> list[EvaluationQuestion]:
     """Parse every line, reporting all format problems at once."""
     questions, problems = [], []
-    for number, row in _json_lines(path):
+    for number, row in json_lines(path):
         try:
             questions.append(EvaluationQuestion.model_validate(row))
         except ValidationError as err:
@@ -74,7 +74,7 @@ def load_questions(path: Path = QUESTIONS_FILE) -> list[EvaluationQuestion]:
 
 def load_unanswerable(path: Path = UNANSWERABLE_FILE) -> list[str]:
     questions, problems = [], []
-    for number, row in _json_lines(path):
+    for number, row in json_lines(path):
         text = row.get("question") if isinstance(row, dict) and set(row) == {"question"} else None
         if isinstance(text, str) and text.strip():
             questions.append(text)

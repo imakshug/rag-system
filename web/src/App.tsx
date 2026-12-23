@@ -12,7 +12,7 @@ import {
 } from './api'
 import type { AskResponse, SearchHit, Turn } from './api'
 import { OverviewPanel } from './Overview'
-import { Answer, SearchResults } from './Results'
+import { Answer, AnswerText, SearchResults } from './Results'
 import { DropZone, Icon, UploadError, UploadProgress } from './Upload'
 import { useElapsed } from './useElapsed'
 import { useUpload } from './useUpload'
@@ -155,25 +155,33 @@ function ServerStatus({ server, retry }: { server: Server; retry: () => void }) 
   )
 }
 
-function Loading({ mode, since }: { mode: Mode; since: number }) {
+function Loading({ mode, since, draft }: { mode: Mode; since: number; draft: string }) {
   const elapsed = useElapsed(since)
   return (
-    <div className="writing">
+    <div className={draft ? 'writing draft' : 'writing'}>
       <p className="writing-label">
         <span className="dots" aria-hidden="true">
           <i />
           <i />
           <i />
         </span>
-        {mode === 'ask' ? 'Finding the right passages and writing an answer' : 'Finding the right passages'}
+        {draft
+          ? 'Draft, still being checked against the document'
+          : mode === 'ask'
+            ? 'Finding the right passages and writing an answer'
+            : 'Finding the right passages'}
         <span className="tabular small">{elapsed} s</span>
       </p>
-      <div className="ghost" aria-hidden="true">
-        <i />
-        <i />
-        <i />
-      </div>
-      {elapsed >= 20 && (
+      {draft ? (
+        <AnswerText text={draft} citations={[]} prefix="draft" />
+      ) : (
+        <div className="ghost" aria-hidden="true">
+          <i />
+          <i />
+          <i />
+        </div>
+      )}
+      {elapsed >= 20 && !draft && (
         <p className="small">
           Still working. If the server went idle it is waking up again, which can take about a minute.
         </p>
@@ -186,8 +194,11 @@ function statusText(server: Server, last: Entry | undefined): string {
   if (last?.kind === 'loading') return last.mode === 'ask' ? 'Writing an answer.' : 'Searching.'
   if (last?.kind === 'queued') return 'Question queued until the server is ready.'
   if (last?.kind === 'answer') {
-    if (last.data.found) return `Answer ready, ${last.data.citations.length} sources.`
-    return 'Not in the document.'
+    if (last.data.withheld) return 'The answer failed a check and is not shown.'
+    if (!last.data.found) return 'Not in the document.'
+    const warning = { partly: ' Some claims are not backed by them.', unchecked: ' The claims were not checked.' }
+    const { check, citations } = last.data
+    return `Answer ready, ${citations.length} sources.${check === 'partly' || check === 'unchecked' ? warning[check] : ''}`
   }
   if (last?.kind === 'results') return `${last.hits.length} passages found.`
   if (last?.kind === 'error') return last.error.message
@@ -199,25 +210,22 @@ export default function App() {
   const [question, setQuestion] = useState('')
   const [entries, setEntries] = useState<Entry[]>(loadThread)
   const [doc, setDoc] = useState<ActiveDocument | null>(loadDocument)
+  // Text of the answer being written; kept out of `entries`, so it is never saved or sent on.
+  const [draft, setDraft] = useState({ id: 0, text: '' })
   const nextId = useRef(Math.max(0, ...entries.map((e) => e.id)) + 1)
   const queued = useRef<Job | null>(null) // asked while warming up
   const lastTurn = useRef<HTMLDivElement>(null)
 
   useEffect(() => saveThread(entries), [entries])
 
-  const newChat = useCallback(() => {
+  // Every document starts with an empty chat; null goes back to the start page.
+  const chooseDocument = useCallback((next: ActiveDocument | null) => {
+    saveDocument(next)
+    setDoc(next)
     queued.current = null
     setEntries([])
+    setQuestion('')
   }, [])
-
-  const chooseDocument = useCallback(
-    (next: ActiveDocument | null) => {
-      saveDocument(next)
-      setDoc(next)
-      newChat()
-    },
-    [newChat],
-  )
 
   const run = useCallback(async ({ id, mode: m, q, docId, history }: Job) => {
     const base = { id, mode: m, q, docId }
@@ -225,11 +233,14 @@ export default function App() {
     setEntries((all) =>
       all.some((e) => e.id === id) ? all.map((e) => (e.id === id ? loading : e)) : [...all, loading],
     )
+    // An older question can still be arriving after "New chat"; it must not replace a newer draft.
+    const onDraft = (text: string) => setDraft((d) => (d.id > id ? d : { id, text }))
+    onDraft('')
     let next: Entry
     try {
       next =
         m === 'ask'
-          ? { ...base, kind: 'answer', data: await ask(q, docId, history) }
+          ? { ...base, kind: 'answer', data: await ask(q, docId, history, onDraft) }
           : { ...base, kind: 'results', hits: await search(q, docId) }
     } catch (err) {
       let error = err instanceof ApiError ? err : new ApiError(0, `Unexpected error: ${String(err)}`)
@@ -256,11 +267,12 @@ export default function App() {
 
   const last = entries.at(-1)
   const busy = entries.some((e) => e.kind === 'loading')
+  const writing = busy && draft.text !== ''
 
   // Bring a new question, then its answer, into view.
   useEffect(() => {
     lastTurn.current?.scrollIntoView?.({ block: 'nearest' })
-  }, [last?.id, last?.kind])
+  }, [last?.id, last?.kind, writing])
 
   function submit(m: Mode, text: string) {
     const q = text.trim()
@@ -307,7 +319,7 @@ export default function App() {
     <div className="app">
       <header className="sidebar">
         <h1>Document assistant</h1>
-        <button type="button" className="side" onClick={newChat} disabled={entries.length === 0}>
+        <button type="button" className="side" onClick={() => chooseDocument(null)} disabled={!doc && entries.length === 0}>
           <Icon name="plus" />
           New chat
         </button>
@@ -339,7 +351,7 @@ export default function App() {
         </a>
       </header>
 
-      {doc && <OverviewPanel overview={doc.overview} onAsk={(q) => submit('ask', q)} disabled={busy || !ready} />}
+      {doc && <OverviewPanel overview={doc.overview} documentId={doc.id} onAsk={(q) => submit('ask', q)} disabled={busy || !ready} />}
 
       <main className="chat">
         <div className="scroll">
@@ -383,12 +395,12 @@ export default function App() {
                   </p>
                 )}
                 {entry.kind === 'loading' && (
-                  <Loading mode={entry.mode} since={entry.since} />
+                  <Loading mode={entry.mode} since={entry.since} draft={draft.id === entry.id ? draft.text : ''} />
                 )}
                 {entry.kind === 'answer' && (
-                  <Answer data={entry.data} prefix={`t${entry.id}`} />
+                  <Answer data={entry.data} prefix={`t${entry.id}`} documentId={entry.docId} />
                 )}
-                {entry.kind === 'results' && <SearchResults hits={entry.hits} />}
+                {entry.kind === 'results' && <SearchResults hits={entry.hits} documentId={entry.docId} />}
                 {entry.kind === 'error' && (
                   <div className="banner error">
                     <p>{entry.error.message}</p>

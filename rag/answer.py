@@ -13,22 +13,24 @@ import logging
 import re
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Protocol, get_args
 
 from rag.chat import Turn, standalone_question
+from rag.claims import unsupported_claims
 from rag.config import ConfigError, get_settings
 from rag.embedding import EmbeddingError
 from rag.index import IndexStoreError
 from rag.ingest import IngestError
-from rag.llm import LLM, Completion, LLMError, OpenRouterClient
-from rag.models import Answer, Chunk, SearchResult
+from rag.llm import LLM, Completion, LLMError, OpenRouterClient, StreamingLLM
+from rag.models import Answer, CheckResult, Chunk, SearchResult
+from rag.prompt import CITATION, format_sources
 from rag.retrieve import DEFAULT_K, InvalidQueryError, Retriever, SearchMode
+from rag.timing import step
 
 INSUFFICIENT = "INSUFFICIENT_EVIDENCE"
 REFUSAL = "The FastAPI documentation I searched does not contain enough evidence to answer this."
 UNVERIFIED = "The answer could not be verified against the documentation, so it is not shown."
-CITATION = re.compile(r"\[([0-9a-f]{16})\]")
 
 SYSTEM_PROMPT = f"""You answer questions about FastAPI using only the sources provided.
 
@@ -63,23 +65,32 @@ class Searcher(Protocol):
     ) -> list[SearchResult]: ...
 
 
-def format_sources(chunks: Sequence[Chunk]) -> str:
-    """Each chunk fenced as untrusted data and labelled with its ID."""
-    blocks = []
-    for chunk in chunks:
-        # Stop a source from closing its own fence and posing as prompt text.
-        text = chunk.text.replace("</source", "</ source")
-        blocks.append(
-            f'<source id="{chunk.id}" file="{chunk.source}" heading="{chunk.heading}">\n'
-            f"{text}\n</source>"
-        )
-    return "\n\n".join(blocks)
-
-
 def build_prompt(question: str, results: Sequence[SearchResult]) -> str:
     """The user message: the sources, then the question."""
     sources = format_sources([result.chunk for result in results])
     return f"Sources:\n\n{sources}\n\nQuestion: {question}"
+
+
+_UNFINISHED = re.compile(r"\s*(?:\[[0-9a-f]{0,16})?$")
+
+
+def _draft(on_text: Callable[[str], None]) -> Callable[[str], None]:
+    """Passes streamed text on without chunk IDs or the refusal keyword."""
+    written = shown = ""
+
+    def add(piece: str) -> None:
+        nonlocal written, shown
+        written += piece
+        start = written.strip()
+        if INSUFFICIENT.startswith(start) or start.startswith(INSUFFICIENT):
+            return
+        # The end may be half an ID, so it waits for the next piece.
+        clean = re.sub(rf"\s*{CITATION.pattern}", "", _UNFINISHED.sub("", written))
+        if len(clean) > len(shown):
+            new, shown = clean[len(shown) :], clean
+            on_text(new)
+
+    return add
 
 
 def ask(
@@ -92,11 +103,19 @@ def ask(
     history: Sequence[Turn] = (),
     document: bool = False,
     rewrite_llm: LLM | None = None,
+    on_text: Callable[[str], None] | None = None,
+    check_llm: LLM | None = None,
+    whole: Callable[[str], list[SearchResult]] | None = None,
 ) -> Answer:
     """Retrieve evidence, ask the model, and return a validated answer or a refusal.
 
     With `history`, the question is first rewritten to stand alone. `document` selects
-    the wording for an uploaded document instead of the FastAPI docs.
+    the wording for an uploaded document instead of the FastAPI docs. `on_text` gets the
+    draft as it is written, if the model client can stream: it is not validated yet, so
+    the returned answer must replace it. With `check_llm`, one more call judges whether
+    the cited passages support each claim; an answer with no supported claim is withheld.
+    `whole` returns the evidence for a question about the entire document, or nothing for
+    any other question, which is then searched as usual.
     """
     started = time.perf_counter()
     system, refusal, unverified = (
@@ -106,14 +125,24 @@ def ask(
     )
     calls: list[Completion] = []
     if history and question.strip():
-        question, rewrite = standalone_question(question, history, rewrite_llm or llm)
+        with step("rewrite"):
+            question, rewrite = standalone_question(question, history, rewrite_llm or llm)
         calls.append(rewrite)
-    results = retriever.search(question, k=k, mode=mode, rerank=rerank)
+    results = whole(question) if whole is not None else []
+    if not results:
+        results = retriever.search(question, k=k, mode=mode, rerank=rerank)
 
     text, found = refusal, False
     citations: list[Chunk] = []
+    check: CheckResult | None = None
+    unsupported: list[str] = []
     if results:
-        completion = llm.complete(system, build_prompt(question, results))
+        with step("model"):
+            prompt = build_prompt(question, results)
+            if on_text is not None and isinstance(llm, StreamingLLM):
+                completion = llm.stream(system, prompt, _draft(on_text))
+            else:
+                completion = llm.complete(system, prompt)
         calls.append(completion)
         by_id = {result.chunk.id: result.chunk for result in results}
         cited = list(dict.fromkeys(CITATION.findall(completion.text)))
@@ -124,6 +153,16 @@ def ask(
                 text = unverified
             else:
                 text, citations, found = completion.text, [by_id[c] for c in cited], True
+        if found and check_llm is not None:
+            with step("check"):
+                claims, rejected, checked = unsupported_claims(question, text, citations, check_llm)
+            calls += [checked] if checked else []
+            unsupported = rejected or []
+            check = "unchecked" if rejected is None else "partly" if rejected else "supported"
+            if rejected and len(rejected) == len(claims):
+                logger.warning("Rejected answer: none of its %d claims is supported.", len(claims))
+                text, citations, found = unverified, [], False
+                check, unsupported = None, []
     costs = [c.cost for c in calls if c.cost is not None]
     return Answer(
         text=text,
@@ -132,6 +171,9 @@ def ask(
         tokens=sum(c.tokens for c in calls),
         seconds=time.perf_counter() - started if calls else 0.0,
         cost=sum(costs) if costs else None,
+        withheld=text == unverified,
+        check=check,
+        unsupported=unsupported,
     )
 
 

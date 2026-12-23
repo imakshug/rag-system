@@ -11,9 +11,9 @@ from typing import Annotated
 
 from pydantic import BaseModel, Field, StringConstraints
 
-from rag.answer import CITATION, format_sources
 from rag.llm import LLM, LLMError
 from rag.models import Chunk
+from rag.prompt import CITATION, format_sources
 
 MAX_PASSAGES = 10
 MAX_PASSAGE_CHARS_TOTAL = 20_000  # keeps the prompt under rag.llm.MAX_PROMPT_CHARS

@@ -6,6 +6,8 @@ Business logic stays in the `rag` package; this module only exposes it. Without
 OpenRouter credentials /ask answers 503 and /search still works.
 """
 
+import asyncio
+import json
 import logging
 import threading
 import time
@@ -17,11 +19,12 @@ from pathlib import PurePosixPath
 from typing import Annotated, Literal, Protocol
 
 from fastapi import FastAPI, HTTPException, Path, Query, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.datastructures import UploadFile
-from starlette.types import Message
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from rag.answer import Searcher, ask, numbered
 from rag.chat import MAX_HISTORY_TURNS, Turn
@@ -31,7 +34,7 @@ from rag.embedding import EmbeddingError, load_embedder
 from rag.images import MAX_IMAGES
 from rag.index_release import ensure_index
 from rag.llm import LLM, LLMError, OpenRouterClient, VisionLLM
-from rag.models import Chunk
+from rag.models import CheckResult, Chunk
 from rag.overview import Overview
 from rag.parsing import (
     MAX_UPLOAD_BYTES,
@@ -43,7 +46,8 @@ from rag.parsing import (
 from rag.reading import QueueFullError, Reading, ReadingQueue
 from rag.rerank import load_reranker
 from rag.retrieve import DEFAULT_K, MAX_K, MAX_QUESTION_CHARS, InvalidQueryError, Retriever
-from rag.uploads import DocumentNotFoundError, UploadResult, Uploads
+from rag.timing import timed
+from rag.uploads import DocumentNotFoundError, DocumentSearcher, UploadResult, Uploads
 
 ASK_LIMIT = 10  # questions per client per window: protects the shared spending limit
 SEARCH_LIMIT = 30  # searches per client per window: each reranks on the single instance's CPU
@@ -68,6 +72,7 @@ INLINE_TYPES = {
     ".jpeg": "image/jpeg",
     ".webp": "image/webp",
 }
+NDJSON = "application/x-ndjson"  # one JSON object per line
 UPLOADS_OFF = "Uploads are off: no document database is configured."
 
 logger = logging.getLogger(__name__)
@@ -183,6 +188,9 @@ class SearchHit(BaseModel):
     score: float
     method: str
     image: str | None = None  # path of the preview, for a chunk that describes an image
+    page: int | None = None  # first and last page, for a PDF
+    page_end: int | None = None
+    summary: bool = False  # written by the model about those pages, not a quote
 
 
 class AskRequest(BaseModel):
@@ -198,6 +206,9 @@ class Citation(BaseModel):
     heading: str
     text: str
     image: str | None = None  # path of the preview, for a chunk that describes an image
+    page: int | None = None  # first and last page, for a PDF
+    page_end: int | None = None
+    summary: bool = False  # written by the model about those pages, not a quote
 
 
 class OverviewResponse(BaseModel):
@@ -236,6 +247,9 @@ def _citations(chunks: list[Chunk], document_id: str | None) -> list[Citation]:
             heading=c.heading,
             text=c.text,
             image=_image_path(document_id, c),
+            page=c.page,
+            page_end=c.page_end,
+            summary=c.summary,
         )
         for n, c in enumerate(chunks, start=1)
     ]
@@ -285,11 +299,116 @@ class AskResponse(BaseModel):
     tokens: int
     seconds: float
     cost: float | None
+    withheld: bool = False  # found is false because the draft failed a check
+    # Whether the cited passages support the claims; null: the check is off or not needed.
+    check: CheckResult | None = None
+    unsupported: list[str] = []  # the claims they do not support, when "partly"
+
+
+UNEXPECTED = "Something went wrong on the server."
+
+# These errors carry messages written to be shown to users (no keys, no paths).
+ERROR_STATUS: dict[type[Exception], int] = {
+    InvalidQueryError: 422,
+    LLMError: 502,
+    EmbeddingError: 503,
+    StorageError: 503,
+    QueueFullError: 503,
+    DocumentNotFoundError: 404,
+    FileTooLargeError: 413,
+    UnsupportedFileError: 415,
+    UploadError: 422,
+}
 
 
 def _error(status: int) -> Callable[[Request, Exception], JSONResponse]:
-    # These errors carry messages written to be shown to users (no keys, no paths).
     return lambda _request, err: JSONResponse({"detail": str(err)}, status_code=status)
+
+
+class _UnexpectedErrors:
+    """Answers an unforeseen error with JSON and status 500.
+
+    Starlette's own 500 is sent outside the CORS middleware, so a browser hides it and the
+    page can only say that the server was not reached.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        started = False
+
+        async def watch(message: Message) -> None:
+            nonlocal started
+            started = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, watch)
+        except Exception:
+            if scope["type"] != "http" or started:
+                raise
+            logger.exception("Unexpected error.")
+            await JSONResponse({"detail": UNEXPECTED}, status_code=500)(scope, receive, send)
+
+
+class _ClientGoneError(Exception):
+    """The browser closed the stream, so the rest of the answer is not worth paying for."""
+
+
+async def _stream(
+    answer: Callable[[Callable[[str], None]], AskResponse],
+) -> StreamingResponse:
+    """Runs `answer` in a thread and sends its draft as lines of JSON, then the result.
+
+    The lines are {"type": "text", "text"}, then one {"type": "answer", "answer"} or
+    {"type": "error", "status", "detail"}. An error before the first text is raised here
+    instead, so it still gets its own HTTP status.
+    """
+    loop = asyncio.get_running_loop()
+    events: asyncio.Queue[str | AskResponse | Exception] = asyncio.Queue()
+    gone = threading.Event()
+
+    def put(event: str | AskResponse | Exception) -> None:
+        loop.call_soon_threadsafe(events.put_nowait, event)
+
+    def on_text(text: str) -> None:
+        if gone.is_set():
+            raise _ClientGoneError
+        put(text)
+
+    def work() -> None:
+        try:
+            put(answer(on_text))
+        except _ClientGoneError:
+            pass
+        except Exception as err:
+            put(err)
+
+    worker = asyncio.create_task(run_in_threadpool(work))
+    first = await events.get()
+    if isinstance(first, Exception):
+        raise first
+
+    async def lines() -> AsyncIterator[str]:
+        event: str | AskResponse | Exception = first
+        try:
+            while isinstance(event, str):
+                yield json.dumps({"type": "text", "text": event}) + "\n"
+                event = await events.get()
+            if isinstance(event, AskResponse):
+                yield json.dumps({"type": "answer", "answer": event.model_dump()}) + "\n"
+            else:
+                status = ERROR_STATUS.get(type(event), 500)
+                if status == 500:
+                    logger.error("A streamed answer failed.", exc_info=event)
+                detail = str(event) if status != 500 else UNEXPECTED
+                yield json.dumps({"type": "error", "status": status, "detail": detail}) + "\n"
+            await worker
+        finally:
+            gone.set()
+
+    return StreamingResponse(lines(), media_type=NDJSON, headers={"Cache-Control": "no-store"})
 
 
 def create_app(
@@ -297,6 +416,10 @@ def create_app(
     load: Callable[[Settings], Services] = load_services,
 ) -> FastAPI:
     settings = settings or get_settings()
+    # uvicorn configures only its own loggers; without this no INFO line of ours is shown.
+    logging.basicConfig(format="%(levelname)s %(name)s %(message)s")
+    for name in ("api", "rag"):
+        logging.getLogger(name).setLevel(logging.INFO)
     services: list[Services] = []  # filled once at start-up, shared by every request
     ask_limiter = RateLimiter(ASK_LIMIT, WINDOW_SECONDS)
     search_limiter = RateLimiter(SEARCH_LIMIT, WINDOW_SECONDS)
@@ -333,6 +456,7 @@ def create_app(
             services[0].retriever.close()
 
     app = FastAPI(title="Document assistant", lifespan=lifespan)
+    app.add_middleware(_UnexpectedErrors)  # added first, so it runs inside CORS
     origins = [o.strip() for o in settings.allowed_origins.split(",") if o.strip()]
     if origins:
         app.add_middleware(
@@ -342,15 +466,8 @@ def create_app(
             allow_headers=["Content-Type"],
             expose_headers=["Retry-After"],  # browsers hide non-safelisted headers otherwise
         )
-    app.add_exception_handler(InvalidQueryError, _error(422))
-    app.add_exception_handler(LLMError, _error(502))
-    app.add_exception_handler(EmbeddingError, _error(503))
-    app.add_exception_handler(StorageError, _error(503))
-    app.add_exception_handler(QueueFullError, _error(503))
-    app.add_exception_handler(DocumentNotFoundError, _error(404))
-    app.add_exception_handler(FileTooLargeError, _error(413))
-    app.add_exception_handler(UnsupportedFileError, _error(415))
-    app.add_exception_handler(UploadError, _error(422))
+    for error_type, status in ERROR_STATUS.items():
+        app.add_exception_handler(error_type, _error(status))
 
     @app.get("/health")
     def health() -> dict[str, str]:
@@ -364,9 +481,10 @@ def create_app(
         document_id: Annotated[str | None, Query(pattern=DOCUMENT_ID)] = None,
     ) -> list[SearchHit]:
         check(search_limiter, request, "Too many searches; try again in a minute.")
-        results = searcher_for(document_id).search(
-            q, k=k, mode=settings.search_mode, rerank=settings.search_rerank
-        )
+        with timed("search"):
+            results = searcher_for(document_id).search(
+                q, k=k, mode=settings.search_mode, rerank=settings.search_rerank
+            )
         return [
             SearchHit(
                 id=r.chunk.id,
@@ -376,34 +494,56 @@ def create_app(
                 score=r.score,
                 method=r.method,
                 image=_image_path(document_id, r.chunk),
+                page=r.chunk.page,
+                page_end=r.chunk.page_end,
+                summary=r.chunk.summary,
             )
             for r in results
         ]
 
-    @app.post("/ask")
-    def ask_question(body: AskRequest, request: Request) -> AskResponse:
+    @app.post("/ask", response_model=AskResponse, responses={200: {"content": {NDJSON: {}}}})
+    async def ask_question(body: AskRequest, request: Request) -> AskResponse | StreamingResponse:
+        """One JSON answer, or with `Accept: application/x-ndjson` the draft as it is
+        written, then the validated answer that replaces it."""
         llm = services[0].llm
         if llm is None:
             raise HTTPException(503, "Answers are off: no model credentials are configured.")
         check(ask_limiter, request, "Too many questions; try again in a minute.")
-        answer = ask(
-            body.question,
-            searcher_for(body.document_id),
-            llm,
-            mode=settings.search_mode,
-            rerank=settings.search_rerank,
-            history=body.history,
-            document=body.document_id is not None,
-            rewrite_llm=services[0].quick_llm,
-        )
-        return AskResponse(
-            text=numbered(answer.text, answer.citations),
-            found=answer.found,
-            citations=_citations(answer.citations, body.document_id),
-            tokens=answer.tokens,
-            seconds=answer.seconds,
-            cost=answer.cost,
-        )
+
+        def respond(on_text: Callable[[str], None] | None = None) -> AskResponse:
+            with timed("ask"):
+                searcher = searcher_for(body.document_id)
+                answer = ask(
+                    body.question,
+                    searcher,
+                    llm,
+                    mode=settings.search_mode,
+                    rerank=settings.search_rerank,
+                    history=body.history,
+                    document=body.document_id is not None,
+                    rewrite_llm=services[0].quick_llm,
+                    on_text=on_text,
+                    # Uploads only: the FastAPI answers stay as they were evaluated.
+                    check_llm=(services[0].quick_llm or llm)
+                    if settings.check_claims and body.document_id
+                    else None,
+                    whole=searcher.whole if isinstance(searcher, DocumentSearcher) else None,
+                )
+            return AskResponse(
+                text=numbered(answer.text, answer.citations),
+                found=answer.found,
+                citations=_citations(answer.citations, body.document_id),
+                tokens=answer.tokens,
+                seconds=answer.seconds,
+                cost=answer.cost,
+                withheld=answer.withheld,
+                check=answer.check,
+                unsupported=answer.unsupported,
+            )
+
+        if NDJSON in request.headers.get("accept", ""):
+            return await _stream(respond)
+        return await run_in_threadpool(respond)
 
     @app.post("/documents", status_code=202)
     async def upload_document(request: Request) -> DocumentResponse:

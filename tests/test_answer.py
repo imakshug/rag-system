@@ -1,5 +1,7 @@
 """Phase 6 tests: grounded answers, citation validation and refusal, with a fake model."""
 
+from collections.abc import Callable
+
 import pytest
 
 from rag.answer import INSUFFICIENT, REFUSAL, SYSTEM_PROMPT, UNVERIFIED, ask, build_prompt
@@ -119,6 +121,38 @@ def test_invented_citation_is_rejected() -> None:
     assert not answer.found
     assert answer.text == UNVERIFIED
     assert answer.citations == []
+
+
+class StreamingLLM(FakeLLM):
+    """Sends the reply three characters at a time, so IDs are split between pieces."""
+
+    def stream(self, system: str, user: str, on_text: Callable[[str], None]) -> Completion:
+        completion = self.complete(system, user)
+        for i in range(0, len(completion.text), 3):
+            on_text(completion.text[i : i + 3])
+        return completion
+
+
+def test_streamed_draft_never_shows_chunk_ids_and_the_answer_is_still_validated() -> None:
+    shown: list[str] = []
+    reply = f"Add the middleware [{CORS.id}]. Use a[0] too [{'f' * 16}]."
+    answer = ask("q", FakeRetriever(CORS), StreamingLLM(reply), on_text=shown.append)
+    assert "".join(shown) == "Add the middleware. Use a[0] too."
+    assert len(shown) > 3
+    assert not answer.found and answer.text == UNVERIFIED
+
+
+def test_streamed_refusal_keyword_is_never_shown() -> None:
+    shown: list[str] = []
+    answer = ask("q", FakeRetriever(CORS), StreamingLLM(INSUFFICIENT), on_text=shown.append)
+    assert shown == [] and answer.text == REFUSAL
+
+
+def test_a_client_that_cannot_stream_still_answers() -> None:
+    shown: list[str] = []
+    llm = FakeLLM(f"A [{CORS.id}].")
+    assert ask("q", FakeRetriever(CORS), llm, on_text=shown.append).found
+    assert shown == []
 
 
 def test_provider_failure_raises_a_clear_error() -> None:

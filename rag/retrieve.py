@@ -22,6 +22,7 @@ from rag.ingest import IngestError, current_spec
 from rag.models import Chunk, SearchResult
 from rag.rerank import Reranker, load_reranker
 from rag.rerank import rerank as rerank_chunks
+from rag.timing import step
 
 SearchMode = Literal["vector", "bm25", "hybrid"]
 
@@ -92,20 +93,29 @@ class HybridSearcher:
         depth = max(k, RERANK_CANDIDATES) if rerank else k
         hits = self._first_stage(text, depth, mode)
         if rerank:
-            reranked = rerank_chunks(text, [chunk for chunk, _ in hits], self._reranker)[:k]
+            with step("rerank"):
+                reranked = rerank_chunks(text, [chunk for chunk, _ in hits], self._reranker)[:k]
             return [SearchResult(chunk=c, score=s, method="rerank") for c, s in reranked]
         return [SearchResult(chunk=chunk, score=score, method=mode) for chunk, score in hits]
 
     def _first_stage(self, text: str, k: int, mode: SearchMode) -> list[tuple[Chunk, float]]:
         if mode == "vector":
-            return self._vector(text, k)
+            return self._timed_vector(text, k)
         if mode == "bm25":
-            return self._bm25.search(text, k)
+            return self._timed_bm25(text, k)
             # Fuse deeper candidate lists so a chunk ranked lower by one method can still win.
         depth = min(MAX_K, max(20, 4 * k))
         return reciprocal_rank_fusion(
-            [self._vector(text, depth), self._bm25.search(text, depth)], self._rrf_k
+            [self._timed_vector(text, depth), self._timed_bm25(text, depth)], self._rrf_k
         )[:k]
+
+    def _timed_vector(self, text: str, k: int) -> list[tuple[Chunk, float]]:
+        with step("vector"):  # embedding the question included
+            return self._vector(text, k)
+
+    def _timed_bm25(self, text: str, k: int) -> list[tuple[Chunk, float]]:
+        with step("bm25"):
+            return self._bm25.search(text, k)
 
     @cached_property
     def _reranker(self) -> Reranker:

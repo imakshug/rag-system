@@ -173,7 +173,10 @@ Reading speed on 1 vCPU was measured at 0.75 s per section elsewhere: a 300-page
 - Local private memory is about 1.38 GB, close to the 2 GiB limit. Measure on Cloud Run.
 - The corpus fingerprint is computed twice at start-up (0.33 s); left as is.
 - Include markers (`{* ... *}`) stay in the stored chunks; the frontend shows `[code example not included]` instead.
-- Answer quality on uploaded documents won't be measured (only the FastAPI docs are evaluated). That includes overviews and follow-up rewrites.
+- `chunks` gets three columns by `ADD COLUMN IF NOT EXISTS` on first database use: `page`, `page_end` (nullable) and `summary` (default false). No manual migration.
+- Rolling back past the page-number change: the older code does not know `summary`, so it treats part summaries as ordinary passages, and it cannot read the overview of a PDF uploaded since. Delete those uploads or let them expire.
+- Uploading a long document makes up to 24 more model calls ($0.024 for 300 dense pages), and `CHECK_CLAIMS=true` (off by default) adds one to each answer about an upload.
+- Answer quality on uploads is measured on a small set only (PLAN.md, "Document features"); overviews and follow-up rewrites are not measured.
 - Two OpenRouter keys were pasted in chat; rotate both.
 
 ## Working rules (from CLAUDE.md and user instructions)

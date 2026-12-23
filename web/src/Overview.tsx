@@ -1,9 +1,14 @@
 import type { Overview } from './api'
 import { AnswerText, Sources } from './Results'
 
-type Props = { overview: Overview | null | undefined; onAsk: (question: string) => void; disabled: boolean }
+type Props = {
+  overview: Overview | null | undefined
+  documentId: string
+  onAsk: (question: string) => void
+  disabled: boolean
+}
 
-export function OverviewPanel({ overview, onAsk, disabled }: Props) {
+export function OverviewPanel({ overview, documentId, onAsk, disabled }: Props) {
   return (
     <section className="overview answer" aria-labelledby="overview-title">
       <h2 id="overview-title">About this document</h2>
@@ -28,7 +33,7 @@ export function OverviewPanel({ overview, onAsk, disabled }: Props) {
               </li>
             ))}
           </ul>
-          <Sources citations={overview.citations} prefix="overview" />
+          <Sources citations={overview.citations} prefix="overview" documentId={documentId} />
         </>
       )}
     </section>

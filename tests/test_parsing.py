@@ -6,7 +6,6 @@ import zipfile
 import docx
 import pytest
 
-from rag import parsing
 from rag.parsing import (
     MAX_DOCX_UNCOMPRESSED_BYTES,
     MAX_PDF_PAGES,
@@ -146,6 +145,10 @@ def test_empty_text_is_rejected(data: bytes) -> None:
         parse_upload("empty.txt", data)
 
 
-def test_nul_characters_from_a_pdf_are_removed(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(parsing, "_parse_pdf", lambda _data: parsing.ParsedDocument("a\x00b", 1))
-    assert parsing.parse_upload("x.pdf", b"%PDF-").text == "ab"
+def test_pdf_page_starts_survive_removed_characters(monkeypatch: pytest.MonkeyPatch) -> None:
+    pages = iter(["a\x00b\r\nc", "", "third"])
+    monkeypatch.setattr("pypdf.PageObject.extract_text", lambda _page: next(pages))
+    parsed = parse_upload("x.pdf", make_pdf(["", "", ""]))
+    assert parsed.text == "ab\nc\n\n\n\nthird"
+    assert parsed.text[parsed.page_starts[2] :] == "third"
+    assert parsed.page_starts == (0, 6, 8)

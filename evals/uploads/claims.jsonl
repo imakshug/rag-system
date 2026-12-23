@@ -1,0 +1,30 @@
+{"source": "ferry-handbook.pdf", "question": "How many cars does the Marigold carry?", "claim": "The Marigold carries 18 cars.", "evidence": "The Marigold carries 240 passengers", "supported": true}
+{"source": "ferry-handbook.pdf", "question": "When does the Old Tansy sail?", "claim": "She may sail only in daylight.", "evidence": "may only sail in daylight", "supported": true}
+{"source": "ferry-handbook.pdf", "question": "What does a lost ticket cost?", "claim": "A lost ticket is replaced once for 2.00 if the passenger can show proof of payment.", "evidence": "A lost ticket is replaced once", "supported": true}
+{"source": "ferry-handbook.pdf", "question": "Can I bring my dog into the front cabin?", "claim": "No.", "evidence": "not in the front cabin", "supported": true}
+{"source": "ferry-handbook.pdf", "question": "How long may a shift be?", "claim": "Nobody may work more than ten hours in one shift.", "evidence": "No one may work more than 10 hours", "supported": true}
+{"source": "tenancy-agreement.docx", "question": "Who pays for water?", "claim": "The landlord does.", "evidence": "The landlord pays for water", "supported": true}
+{"source": "tenancy-agreement.docx", "question": "How much is the rent for a year?", "claim": "It is 15,300 a year, because the monthly rent is 1,275.", "evidence": "The rent is 1,275 per month", "supported": true}
+{"source": "tenancy-agreement.docx", "question": "Can I have a dog?", "claim": "Only with the landlord's written consent.", "evidence": "One cat is allowed", "supported": true}
+{"source": "greenhouse-notes.txt", "question": "Which soil mix was better for Copper Lantern?", "claim": "The new mix: it gave 3.8 kg per plant against 2.9 kg.", "evidence": "Copper Lantern 3.8 kg on bench A", "supported": false}
+{"source": "greenhouse-notes.txt", "question": "Which bench had aphids?", "claim": "They were found only on bench B.", "evidence": "Aphids found on 11 plants", "supported": true}
+{"source": "time-machine.pdf", "question": "Who is Weena?", "claim": "She is the one he saved from drowning.", "evidence": "drowning before their eyes", "supported": false}
+{"source": "time-machine.pdf", "question": "What was in the jar?", "claim": "It held camphor, which he kept because it burnt with a bright flame.", "evidence": "sealed jar, that by chance", "supported": false}
+{"source": "ferry-handbook.pdf", "question": "How many cars does the Marigold carry?", "claim": "The Marigold carries 28 cars.", "evidence": "The Marigold carries 240 passengers", "supported": false}
+{"source": "ferry-handbook.pdf", "question": "At what wind does the Juniper stop?", "claim": "The Juniper stops at 38 knots.", "evidence": "lighter and stops at 30 knots", "supported": false}
+{"source": "ferry-handbook.pdf", "question": "Can I bring my dog into the front cabin?", "claim": "Yes, if the dog is on a lead.", "evidence": "not in the front cabin", "supported": false}
+{"source": "ferry-handbook.pdf", "question": "Who inspects the fire extinguishers?", "claim": "Brannock Marine Services checks them every week.", "evidence": "by an outside contractor, Brannock", "supported": false}
+{"source": "ferry-handbook.pdf", "question": "What happens to lost passports?", "claim": "They are kept at the ticket office for 60 days.", "evidence": "handed to the police the same day", "supported": false}
+{"source": "tenancy-agreement.docx", "question": "When is the deposit returned?", "claim": "Within 21 days, with interest.", "evidence": "within 21 days of the end of the tenancy", "supported": false}
+{"source": "tenancy-agreement.docx", "question": "Can the landlord raise the rent?", "claim": "Yes, by up to 4 percent every six months.", "evidence": "The landlord may raise the rent once", "supported": false}
+{"source": "tenancy-agreement.docx", "question": "What can the tenants paint?", "claim": "They may paint the walls any colour and leave them that way.", "evidence": "The tenants may paint the walls", "supported": false}
+{"source": "greenhouse-notes.txt", "question": "How were the aphids dealt with?", "claim": "The plants were sprayed.", "evidence": "Released ladybirds instead of spraying", "supported": false}
+{"source": "greenhouse-notes.txt", "question": "Which variety gave more on bench B?", "claim": "Copper Lantern gave more than Red Standard on bench B.", "evidence": "Copper Lantern 3.8 kg on bench A", "supported": false}
+{"source": "time-machine.pdf", "question": "What was in the jar?", "claim": "It held paraffin wax.", "evidence": "sealed jar, that by chance", "supported": false}
+{"source": "time-machine.pdf", "question": "Did the traveller come back?", "claim": "He never returned; the book was published in 1895.", "evidence": "he has never returned", "supported": false}
+{"source": "ferry-handbook.pdf", "question": "Which vessel can carry horses?", "claim": "Only the Marigold, in a trailer and with two days' notice.", "evidence": "Horses are carried only on", "supported": true}
+{"source": "ferry-handbook.pdf", "question": "How long is the crossing on the Juniper?", "claim": "25 minutes, ten fewer than on the Marigold.", "evidence": "The crossing to Pell Island takes 35 minutes", "supported": true}
+{"source": "tenancy-agreement.docx", "question": "When does the tenancy start?", "claim": "On 1 April 2025, and it runs for a year and a half.", "evidence": "runs for 18 months", "supported": true}
+{"source": "greenhouse-notes.txt", "question": "Did people like Copper Lantern?", "claim": "Nine of the twelve tasters preferred it.", "evidence": "Taste panel of 12 people", "supported": true}
+{"source": "time-machine.pdf", "question": "How tall was the first creature he met?", "claim": "About four feet.", "evidence": "four feet high", "supported": true}
+{"source": "time-machine.pdf", "question": "Did the traveller come back?", "claim": "No, he vanished three years ago and has never returned.", "evidence": "he has never returned", "supported": true}

@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { imageUrl } from './api'
+import { fileUrl, imageUrl } from './api'
 import type { AskResponse, Citation, SearchHit } from './api'
 
 // Model output is untrusted: it is split into React text nodes only, never parsed as HTML.
@@ -86,17 +86,37 @@ function Preview({ path, label }: { path: string; label: string }) {
   )
 }
 
+type Passage = Omit<Citation, 'n' | 'id'>
+
+// Older uploads and files without pages show the file name only.
+function origin({ source, page, page_end }: Passage) {
+  if (!page) return source
+  return page_end && page_end > page ? `${source}, pages ${page}-${page_end}` : `${source}, page ${page}`
+}
+
 // A picture is its own evidence; the description that was searched stays one click away.
-function Evidence({ text, image, label }: { text: string; image?: string | null; label: string }) {
+function Evidence({ item, documentId }: { item: Passage; documentId?: string }) {
+  const { text, image, page, summary } = item
   const body = <pre className="passage">{passage(text)}</pre>
-  if (!image) return body
   return (
     <>
-      <Preview path={image} label={label} />
-      <details className="read-text">
-        <summary>What the AI read in this image</summary>
-        {body}
-      </details>
+      {summary && <p className="ai-note">Written by the AI about this part of the document. It is not a quote.</p>}
+      {image ? (
+        <>
+          <Preview path={image} label={`${item.source}, ${item.heading}`} />
+          <details className="read-text">
+            <summary>What the AI read in this image</summary>
+            {body}
+          </details>
+        </>
+      ) : (
+        body
+      )}
+      {documentId && page && (
+        <a className="open-page" href={fileUrl(documentId, page)} target="_blank" rel="noreferrer">
+          Open page {page}
+        </a>
+      )}
     </>
   )
 }
@@ -139,7 +159,9 @@ export function AnswerText({ text, citations, prefix }: TextProps) {
   )
 }
 
-export function Sources({ citations, prefix }: { citations: Citation[]; prefix: string }) {
+type SourcesProps = { citations: Citation[]; prefix: string; documentId?: string }
+
+export function Sources({ citations, prefix, documentId }: SourcesProps) {
   if (citations.length === 0) return null
   return (
     <section aria-labelledby={`${prefix}-sources-title`}>
@@ -153,9 +175,9 @@ export function Sources({ citations, prefix }: { citations: Citation[]; prefix: 
                   {c.n}
                 </span>
                 <span className="card-title">{c.heading || snippet(c.text)}</span>
-                <span className="path">{c.source}</span>
+                <span className="path">{origin(c)}</span>
               </summary>
-              <Evidence text={c.text} image={c.image} label={`${c.source}, ${c.heading}`} />
+              <Evidence item={c} documentId={documentId} />
             </details>
           </li>
         ))}
@@ -164,11 +186,37 @@ export function Sources({ citations, prefix }: { citations: Citation[]; prefix: 
   )
 }
 
-export function Answer({ data, prefix }: { data: AskResponse; prefix: string }) {
+// Says how far the answer was checked; a check that failed is never shown as a pass.
+function ClaimCheck({ check, unsupported = [], prefix }: Pick<AskResponse, 'check' | 'unsupported'> & { prefix: string }) {
+  if (!check) return null
+  if (check === 'supported') return <p className="small">The AI also checked each claim against its source.</p>
+  return (
+    <aside className="check" aria-label="Claim check">
+      {check === 'partly' ? (
+        <>
+          <p>
+            <strong>Not backed by the sources shown:</strong>
+          </p>
+          <ul>
+            {unsupported.map((claim, i) => (
+              <li key={i}>{inline(claim, new Set(), `u${i}`, prefix)}</li>
+            ))}
+          </ul>
+        </>
+      ) : (
+        <p>The claims were not checked against the sources this time. Read the sources before you rely on them.</p>
+      )}
+    </aside>
+  )
+}
+
+type AnswerProps = { data: AskResponse; prefix: string; documentId?: string }
+
+export function Answer({ data, prefix, documentId }: AnswerProps) {
   if (!data.found) {
     return (
       <article className="answer refusal">
-        <h2>Not in the document</h2>
+        <h2>{data.withheld ? 'Answer not shown' : 'Not in the document'}</h2>
         <p>{data.text}</p>
       </article>
     )
@@ -177,12 +225,13 @@ export function Answer({ data, prefix }: { data: AskResponse; prefix: string }) 
     <article className="answer">
       <h2 className="visually-hidden">Answer</h2>
       <AnswerText text={data.text} citations={data.citations} prefix={prefix} />
-      <Sources citations={data.citations} prefix={prefix} />
+      <ClaimCheck check={data.check} unsupported={data.unsupported} prefix={prefix} />
+      <Sources citations={data.citations} prefix={prefix} documentId={documentId} />
     </article>
   )
 }
 
-export function SearchResults({ hits }: { hits: SearchHit[] }) {
+export function SearchResults({ hits, documentId }: { hits: SearchHit[]; documentId?: string }) {
   if (hits.length === 0) {
     return (
       <article className="answer">
@@ -204,9 +253,9 @@ export function SearchResults({ hits }: { hits: SearchHit[] }) {
                 </span>
                 <span className="card-title">{h.heading || snippet(h.text)}</span>
                 {/* Rank only: reranker scores are raw logits, not a 0-1 confidence. */}
-                <span className="path">{h.source}</span>
+                <span className="path">{origin(h)}</span>
               </summary>
-              <Evidence text={h.text} image={h.image} label={`${h.source}, ${h.heading}`} />
+              <Evidence item={h} documentId={documentId} />
             </details>
           </li>
         ))}

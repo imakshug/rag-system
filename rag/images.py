@@ -11,7 +11,7 @@ import logging
 import re
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor, wait
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from PIL import Image, ImageOps
@@ -54,10 +54,11 @@ class DocumentImage:
     label: str  # "page 2, image 1", used as the chunk heading
     jpeg: bytes  # what the model sees
     preview: bytes  # what the source card shows
+    page: int | None = None  # PDFs only
 
 
-# (label, loader): decoding happens only for candidates that are actually used.
-Candidate = tuple[str, Callable[[], Image.Image]]
+# (label, PDF page, loader): decoding happens only for candidates that are actually used.
+Candidate = tuple[str, int | None, Callable[[], Image.Image]]
 
 
 def check_size(width: int, height: int) -> None:
@@ -98,7 +99,7 @@ def prepare(label: str, image: Image.Image) -> DocumentImage:
 def collect(candidates: Iterable[Candidate]) -> list[DocumentImage]:
     """Up to MAX_IMAGES distinct images; tiny and unreadable ones are skipped."""
     found: dict[str, DocumentImage] = {}
-    for attempt, (label, load) in enumerate(candidates):
+    for attempt, (label, page, load) in enumerate(candidates):
         if attempt >= MAX_DECODES or len(found) >= MAX_IMAGES:
             break
         try:
@@ -106,7 +107,7 @@ def collect(candidates: Iterable[Candidate]) -> list[DocumentImage]:
             width, height = image.size
             if min(width, height) < MIN_SIDE or width * height < MIN_PIXELS:
                 continue
-            prepared = prepare(label, image)
+            prepared = replace(prepare(label, image), page=page)
         except Exception as err:  # Pillow, pypdf and zlib raise many unrelated types
             logger.warning("Skipped an image (%s): %s.", label, type(err).__name__)
             continue
@@ -152,7 +153,7 @@ def pdf_candidates(pages: Sequence[Any]) -> Iterator[Candidate]:
             if reference in seen:
                 continue
             seen.add(reference)
-            yield f"page {number}, image {index}", _pdf_loader(page, path, xobject)
+            yield f"page {number}, image {index}", number, _pdf_loader(page, path, xobject)
 
 
 def _pdf_loader(page: Any, path: list[str], xobject: Any) -> Callable[[], Image.Image]:
@@ -171,14 +172,14 @@ def docx_candidates(document: Any) -> Iterator[Candidate]:
     """Pictures in the body of a python-docx document, in reading order."""
     ids = dict.fromkeys(document.element.body.xpath(".//a:blip/@r:embed"))
     for index, relation in enumerate(ids, start=1):
-        yield f"image {index}", _docx_loader(document, relation)
+        yield f"image {index}", None, _docx_loader(document, relation)
 
 
 def _docx_loader(document: Any, relation: str) -> Callable[[], Image.Image]:
     return lambda: open_image(document.part.related_parts[relation].blob)
 
 
-def _clean(text: str) -> str:
+def clean_text(text: str) -> str:
     # Postgres rejects NUL, and a lone surrogate cannot be encoded at all.
     return text.replace("\x00", "").encode("utf-8", "ignore").decode().strip()
 
@@ -206,7 +207,7 @@ def describe(
             logger.warning("No description (%s): out of time.", image.label)
             continue
         try:
-            text = _clean(future.result().text)
+            text = clean_text(future.result().text)
         except LLMError as err:
             logger.warning("No description (%s): %s", image.label, err)
             continue

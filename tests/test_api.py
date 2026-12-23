@@ -1,11 +1,24 @@
 """HTTP API tests with a fake retriever and fake model: no network, no model loading."""
 
-from collections.abc import Iterator
+import asyncio
+import json
+import threading
+import time
+from collections.abc import AsyncGenerator, Callable, Iterator
+from typing import Any, cast
 
 import pytest
 from fastapi.testclient import TestClient
 
-from api.main import ASK_LIMIT, SEARCH_LIMIT, RateLimiter, Services, create_app
+from api.main import (
+    ASK_LIMIT,
+    SEARCH_LIMIT,
+    AskResponse,
+    RateLimiter,
+    Services,
+    _stream,
+    create_app,
+)
 from rag.config import Settings
 from rag.embedding import EmbeddingError
 from rag.llm import Completion, LLMError
@@ -88,6 +101,9 @@ def test_search_returns_ranked_chunks_with_configured_mode() -> None:
             "score": 0.75,
             "method": "rerank",
             "image": None,
+            "page": None,
+            "page_end": None,
+            "summary": False,
         }
     ]
     assert retriever.calls == [("path params", 3, "hybrid", True)]
@@ -112,11 +128,16 @@ def test_ask_returns_numbered_answer_with_citations(client: TestClient) -> None:
             "heading": CHUNK.heading,
             "text": CHUNK.text,
             "image": None,
+            "page": None,
+            "page_end": None,
+            "summary": False,
         }
     ]
     assert body["tokens"] == 15
     assert body["cost"] == 0.0001
     assert body["seconds"] >= 0
+    # The FastAPI corpus answers as it was evaluated, without the claim check.
+    assert (body["withheld"], body["check"], body["unsupported"]) == (False, None, [])
 
 
 def test_ask_without_llm_is_503_and_search_still_works() -> None:
@@ -151,6 +172,95 @@ def test_llm_error_is_502() -> None:
         response = c.post("/ask", json={"question": "q"})
     assert response.status_code == 502
     assert response.json() == {"detail": "The model is unavailable."}
+
+
+class StreamingLLM(FakeLLM):
+    """Streams its text word by word; `cut` fails after the first word."""
+
+    cut = False
+
+    def stream(self, system: str, user: str, on_text: Callable[[str], None]) -> Completion:
+        completion = self.complete(system, user)
+        for word in completion.text.split(" "):
+            on_text(word + " ")
+            if self.cut:
+                raise LLMError("The model stopped in the middle of its answer.")
+        return completion
+
+
+STREAM = {"Accept": "application/x-ndjson"}
+
+
+def lines(response: Any) -> list[dict[str, Any]]:
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "application/x-ndjson"
+    return [json.loads(line) for line in response.text.splitlines()]
+
+
+def test_ask_streams_the_draft_then_the_validated_answer() -> None:
+    with client_for(FakeRetriever(), StreamingLLM()) as c:
+        *draft, last = lines(c.post("/ask", json={"question": "q"}, headers=STREAM))
+        plain = c.post("/ask", json={"question": "q"}).json()
+    assert "".join(d["text"] for d in draft) == "Use braces."
+    assert {d["type"] for d in draft} == {"text"}
+    assert last["type"] == "answer"
+    assert last["answer"] | {"seconds": 0} == plain | {"seconds": 0}
+
+
+def test_streamed_answer_that_fails_the_citation_check_is_replaced() -> None:
+    with client_for(FakeRetriever(), StreamingLLM("Made up, no source.")) as c:
+        *draft, last = lines(c.post("/ask", json={"question": "q"}, headers=STREAM))
+    assert draft
+    assert last["answer"]["found"] is False and last["answer"]["citations"] == []
+    assert "Made up" not in last["answer"]["text"]
+
+
+def test_stream_error_after_the_first_text_is_sent_as_a_line() -> None:
+    llm = StreamingLLM()
+    llm.cut = True
+    with client_for(FakeRetriever(), llm) as c:
+        *_, last = lines(c.post("/ask", json={"question": "q"}, headers=STREAM))
+    detail = "The model stopped in the middle of its answer."
+    assert last == {"type": "error", "status": 502, "detail": detail}
+
+
+@pytest.mark.parametrize(
+    ("error", "status"), [(InvalidQueryError("Empty."), 422), (EmbeddingError("NaN"), 503)]
+)
+def test_stream_error_before_any_text_keeps_its_http_status(error: Exception, status: int) -> None:
+    with client_for(FakeRetriever(error), StreamingLLM()) as c:
+        response = c.post("/ask", json={"question": "q"}, headers=STREAM)
+    assert (response.status_code, response.json()) == (status, {"detail": str(error)})
+
+
+def test_closing_the_stream_stops_the_model_call() -> None:
+    stopped = threading.Event()
+
+    async def run() -> None:
+        def answer(on_text: Callable[[str], None]) -> AskResponse:
+            try:
+                while True:
+                    on_text("word ")
+                    time.sleep(0.01)
+            except Exception:
+                stopped.set()
+                raise
+
+        response = await _stream(answer)
+        body = cast(AsyncGenerator[str], response.body_iterator)
+        assert "word" in await anext(body)
+        await body.aclose()
+
+    asyncio.run(run())
+    assert stopped.wait(5)
+
+
+def test_streamed_and_plain_answers_share_one_rate_limit(client: TestClient) -> None:
+    for i in range(ASK_LIMIT):
+        headers = STREAM if i % 2 else {}
+        assert client.post("/ask", json={"question": "q"}, headers=headers).status_code == 200
+    limited = client.post("/ask", json={"question": "q"}, headers=STREAM)
+    assert limited.status_code == 429 and limited.headers["retry-after"] == "60"
 
 
 def test_ask_is_rate_limited_per_forwarded_client(client: TestClient) -> None:
@@ -192,3 +302,19 @@ def test_cors_allows_only_configured_origins() -> None:
     assert allowed.headers["access-control-allow-origin"] == "https://app.example"
     assert allowed.headers["access-control-expose-headers"] == "Retry-After"
     assert "access-control-allow-origin" not in denied.headers
+
+
+@pytest.mark.parametrize("path", ["/search", "/ask"])
+def test_an_unexpected_error_is_a_json_500_the_browser_can_read(path: str) -> None:
+    retriever = FakeRetriever(error=RuntimeError("secret detail"))
+    settings = Settings(_env_file=None, allowed_origins="https://ui.example")
+    app = create_app(settings, lambda _s: Services(retriever, FakeLLM("unused")))
+    headers = {"Origin": "https://ui.example"}
+    with TestClient(app) as c:
+        if path == "/search":
+            response = c.get(path, params={"q": "hi"}, headers=headers)
+        else:
+            response = c.post(path, json={"question": "hi"}, headers=headers)
+    assert response.status_code == 500
+    assert response.json() == {"detail": "Something went wrong on the server."}
+    assert response.headers["access-control-allow-origin"] == "https://ui.example"

@@ -35,9 +35,9 @@ Checked 2026-12-23 against the working tree. "Claude" means it can be done in co
 |---|---|
 | CD | Workflow written, never run (billing) |
 | Python dependency audit | `pip-audit`: advisories on chromadb 1.5.9, orjson 3.13.0, pillow 13.0.0; all are the newest releases, so no fix to install yet. Chroma runs embedded, not as a server; pillow now decodes uploaded images (limited to PNG, JPEG, WEBP, GIF and BMP, with a pixel cap), so re-check its advisories before going public. Not in CI |
-| Evals | FastAPI corpus only; uploads not measured |
-| Prompt injection | Unit tests for fencing; no live attack test |
-| Logging | Server logs only |
+| Evals | FastAPI corpus, and a small upload set (`evals/uploads/`, run by hand); no images in it |
+| Prompt injection | Unit tests for fencing; two planted instructions in the upload set, not obeyed in one live run of 40 questions. No wider attack test |
+| Logging | Server logs only. One line per question and search with the seconds each step took. **Open:** uvicorn's access log still records the full `/search` URL, with the question and the document ID; fix before going public |
 | Loading, empty and error states | In the UI; no custom 404 page |
 | Accessibility | Labels, keyboard, reduced motion; no audit |
 | Performance monitoring | `scripts/measure.py`, run by hand |
@@ -53,9 +53,9 @@ Alerting, error tracking, uptime monitoring, analytics, sitemap, robots.txt, str
 
 Agreed 2026-12-23, in this order. Each step is its own change.
 
-1. Page numbers on PDF sources.
-2. Can be done now, no accounts needed: 404 page, robots.txt, sitemap, structured data and OG image (the absolute URLs wait for the live address); `npm audit` and `pip-audit` in CI; accessibility audit; live prompt-injection test; request logs with timing per step.
-3. Test set for uploaded documents.
+1. Page numbers on PDF sources: done 2026-12-23.
+2. Can be done now, no accounts needed: 404 page, robots.txt, sitemap, structured data and OG image (the absolute URLs wait for the live address); `npm audit` and `pip-audit` in CI; accessibility audit; a wider prompt-injection test.
+3. Test set for uploaded documents: done 2026-12-23. Also done: request timing, streamed answers, a claim check on answers about uploads (off: it hid correct answers), and part summaries for whole-book questions.
 4. Restore test on a Neon branch.
 5. After the first deploy (blocked by billing): run the deploy workflow, staging, uptime monitoring, alerting, error tracking, performance monitoring, analytics. The monitoring tools need an account, so the choice is yours.
 

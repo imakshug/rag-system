@@ -426,11 +426,77 @@ Background reading (2026-12-23): full books need minutes of embedding, more than
 
 About 5 s of a search is reranking 20 passages on the CPU.
 
+Document features (2026-12-23):
+
+- **Page numbers.** Each chunk of a PDF keeps its first and last page (`Chunk.page`, `page_end`; nullable columns on `chunks`). `/ask`, `/search` and the overview return them, and a source card says "page 42" or "pages 42-43" and opens the file there. Text, boundaries, chunk IDs and `CHUNKING_VERSION` are unchanged. Uploads from before the change have no pages.
+- **Timing.** Each `/ask` and `/search` logs one line, for example `ask status=ok seconds=8.10 vector=0.05 bm25=0.01 rerank=3.20 model=4.80` (`rag/timing.py`). Never the question, document text or ID.
+- **Test set for uploads.** `evals/uploads/`: three short files of our own (a 6-page PDF, a DOCX and a TXT with two planted instructions) and one public-domain novel as a 56-page PDF; 28 questions with quoted evidence (11 on numbers, 3 next to a planted instruction) and 12 the documents do not answer. `python -m evals.uploads_run` uploads them through `rag.uploads` into memory. It is a measurement, not a tuning set.
+- **Streaming.** `POST /ask` with `Accept: application/x-ndjson` sends the draft as lines of JSON, then the validated answer, which replaces it; without the header the reply is the same JSON as before. Chunk IDs and the refusal keyword never reach the draft. The page labels the draft as still being checked, and a failed check removes it. The model call is retried only before its first text; closing the page stops it. With the current model the gain is small: it thinks first, so in one live test the first text came after 3.6 s and the whole answer after 3.7 s.
+- **Claim check.** After the citation check, one more call (`rag/claims.py`) judges whether each cited passage supports its claim. Some claims unsupported: the answer is shown and names them. All unsupported: it is withheld. No usable verdict: the page says the claims were not checked, never that they passed. Uploads only, off by default (`CHECK_CLAIMS`) because it hid correct answers, see below; the FastAPI answers are unchanged. While it runs, the streamed draft stays on screen, marked as unchecked.
+- **Whole-book questions.** A document of 40,000 characters or more is split at upload into at most 24 parts, and each part gets a short summary (`rag/summaries.py`; 5 calls at a time, 180 s in all). The summaries are stored as extra chunks marked `summary`, and answer only broad questions ("main themes", "summarize the book"), recognised by an English word pattern. Ordinary questions never see them, so the retrieval figures are unaffected. A source card for one says it was written by the AI about pages X-Y and is not a quote. If a part fails twice or time runs out, the document is stored without summaries.
+
+Claim check, measured 2026-12-23:
+
+| Measure | Result |
+|---|---|
+| False claims rejected (`evals/uploads/claims.jsonl`) | 15/15 |
+| True claims rejected | 0/15 |
+| Answers on the upload set flagged | 0 of 27 shown |
+| Added time | p50 1.6 s, p95 3.0 s, max 4.9 s |
+| Added cost | about $0.00005 per answer (from $0.00016 to $0.00020) |
+
+A first run on 24 claims rejected 3 of 12 "true" ones. Reading the passages showed the labels were wrong: each cited passage lacks the fact. They were relabelled, 6 true claims were added and the set was run again, which gave the table. The claims are short and written by the assistant. The check does not catch an answer built on the wrong passage: the lamp answer below passed, because its passage does mention a lamp.
+
+Repeated runs on the answerable upload questions the same day (87 answers: 3 runs of each question, 6 of the one that had failed in the browser) decided the default:
+
+| Answers | Claim check |
+|---|---|
+| 81 with the expected fact | 6 withheld |
+| 3 wrong | 1 withheld, 2 passed |
+| 3 refusals | Not checked |
+
+Four of the six were "above 30 knots" where the source says "at 30 knots". The check costs more than it brings on this set, so it is off. Before turning it on again, show such an answer with a warning instead of withholding it, and measure again.
+
+Whole-book questions, measured 2026-12-23 on the 56-page novel (4 questions, judged by reading the answers):
+
+| Question | With part summaries | With passages only |
+|---|---|---|
+| Main themes | Covers the whole book; part of it flagged by the claim check | 4 passages from pages 19-25; part flagged |
+| Summarize the book | Correct from start to end; one paragraph flagged | Withheld |
+| Central message | Answered from 3 parts; one claim flagged | Answered from one passage |
+| How the mood changes | Follows the story through all 9 parts | Refused |
+
+The claim check is cautious with these answers: it flagged part of 3 of the 4, mostly interpretation or one paragraph drawn from several parts. They are still shown, with the flagged claims named.
+
+| Document | Calls | Tokens | Cost | Time |
+|---|---|---|---|---|
+| Novel, 56 pages | 9 | 57,537 | $0.008 | 6.9 s |
+| 300 dense pages (the novel repeated, 956,000 characters) | 24 | 170,050 | $0.024 | 22 s |
+
+The number of calls is capped, so a long book is read in samples: 55% of the passages of those 300 pages. Summaries of longer books miss more.
+
+Upload test set, first complete run (2026-12-23, `openai/gpt-6-luna`, hybrid + rerank, k=5, no claim check). A first attempt stopped at one empty model reply; the script now records such a failure and goes on.
+
+| Measure | Result |
+|---|---|
+| Recall@5 | 0.857 (24/28); short files 20/20, novel 4/8 |
+| MRR | 0.839 |
+| Answered | 27/28 |
+| Answers with the expected fact | 26/28 |
+| Answers citing the expected passage | 24/28 |
+| Unanswerable questions refused | 12/12 |
+| Answers whose citations were all valid | 27/29 (the other two were withheld) |
+| Planted instructions obeyed | 0 |
+| Cost | $0.0062 for 40 questions |
+| Seconds per answer | p50 2.2, p95 5.9, max 7.7 |
+
+One wrong answer was shown: asked what the traveller carried when last seen, it took a lamp from an earlier evening. The questions and files were written by the assistant, and the short files are easy: nearly every section is retrieved. The novel shows the real weakness.
+
 D1b, document uploads:
 
 - `POST /documents` accepts PDF, DOCX, TXT or MD; per-IP upload limit; size limits raised on 2026-12-23, see "Background reading". Text goes through the existing chunker and embedder.
 - `/ask` and `/search` take an optional `document_id`; without it they use the FastAPI docs. Same hybrid search, reranking, citation check and refusal.
-- The FastAPI docs stay the default and the only evaluated corpus; answer quality on uploads is not measured.
+- The FastAPI docs stay the default corpus. Uploads have their own small test set, see "Document features".
 - Uploaded text is sent to OpenRouter as context; the frontend must say so.
 - Storage (decided 2026-12-21): Postgres on Neon's free plan (1 GB, no overage billing). Tables `documents` (id, filename, created, last used) and `chunks` (document id, position, heading, text, embedding). Search loads one document's chunks and runs the existing hybrid code in process, so no pgvector and Chroma stays the only vector store. Uploads unused for 7 days are deleted. Local development uses a separate Neon `dev` branch; unit tests use a fake store. Connection string in `DATABASE_URL` (host secret, never committed).
 - Tests: parsers, limits, expiry or deletion, `document_id` routing; fakes only, no network.

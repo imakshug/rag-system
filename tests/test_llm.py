@@ -3,6 +3,8 @@
 import http.client
 import json
 import logging
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 
 import pytest
 from pydantic import SecretStr
@@ -159,3 +161,101 @@ def test_describe_image_sends_a_data_url() -> None:
 
     part = post.calls[0]["body"]["messages"][1]["content"][0]  # type: ignore[index]
     assert part["image_url"]["url"].startswith("data:image/jpeg;base64,/9hq")
+
+
+def sse(*texts: str, end: bytes = b"data: [DONE]\n") -> list[bytes]:
+    lines = [b": OPENROUTER PROCESSING\n", b"\n"]
+    for text in texts:
+        chunk = {"choices": [{"delta": {"content": text}}]}
+        lines += [b"data: " + json.dumps(chunk).encode() + b"\n", b"\n"]
+    usage = {"prompt_tokens": 120, "completion_tokens": 30, "cost": 0.0012}
+    return [*lines, b"data: " + json.dumps({"choices": [], "usage": usage}).encode(), end]
+
+
+def streaming(
+    *replies: tuple[int, Iterable[bytes]] | Exception, waits: list[float] | None = None
+) -> tuple[OpenRouterClient, list[dict[str, object]]]:
+    queue, sent = list(replies), []
+
+    @contextmanager
+    def open_stream(
+        url: str, headers: dict[str, str], body: bytes, timeout: float
+    ) -> Iterator[tuple[int, Iterable[bytes]]]:
+        sent.append(json.loads(body))
+        reply = queue.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        yield reply
+
+    credentials = LLMCredentials(api_key=SecretStr(KEY), model="test/model")
+    sleep = (waits if waits is not None else []).append
+    return OpenRouterClient(credentials, 5, sleep=sleep, open_stream=open_stream), sent
+
+
+def test_stream_hands_over_text_and_returns_the_whole_completion() -> None:
+    llm, sent = streaming((200, sse("Use ", "braces.")))
+    pieces: list[str] = []
+
+    result = llm.stream("s", "q", pieces.append)
+
+    assert pieces == ["Use ", "braces."]
+    assert (result.text, result.tokens, result.cost) == ("Use braces.", 150, 0.0012)
+    assert sent[0]["stream"] is True
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        TimeoutError("slow"),
+        (503, []),
+        (200, [b'data: {"error": {"code": 502}}']),
+        (200, sse(end=b"")),  # cut off before any text
+    ],
+)
+def test_stream_is_retried_before_the_first_text(
+    failure: tuple[int, Iterable[bytes]] | Exception,
+) -> None:
+    waits: list[float] = []
+    llm, sent = streaming(failure, (200, sse("ok")), waits=waits)
+    assert llm.stream("s", "q", lambda _t: None).text == "ok"
+    assert len(sent) == 2 and waits == [RETRY_DELAYS[0]]
+
+
+@pytest.mark.parametrize("end", [b"", b'data: {"error": {"code": 502, "message": "x"}}'])
+def test_stream_cut_after_the_first_text_is_an_error_not_a_retry(end: bytes) -> None:
+    llm, sent = streaming((200, sse("half an ans", end=end)), (200, sse("ok")))
+    with pytest.raises(LLMError, match="middle of its answer"):
+        llm.stream("s", "q", lambda _t: None)
+    assert len(sent) == 1
+
+
+def test_stream_stops_when_the_receiver_raises() -> None:
+    class GoneError(Exception):
+        pass
+
+    def on_text(_text: str) -> None:
+        raise GoneError
+
+    llm, sent = streaming((200, sse("a", "b")), (200, sse("ok")))
+    with pytest.raises(GoneError):
+        llm.stream("s", "q", on_text)
+    assert len(sent) == 1
+
+
+@pytest.mark.parametrize(
+    ("reply", "message"),
+    [((401, []), "HTTP 401"), ((200, [b"data: not json"]), "malformed"), ((200, sse()), "empty")],
+)
+def test_stream_permanent_failures(reply: tuple[int, Iterable[bytes]], message: str) -> None:
+    llm, sent = streaming(reply)
+    with pytest.raises(LLMError, match=message):
+        llm.stream("s", "q", lambda _t: None)
+    assert len(sent) == 1
+
+
+def test_stream_that_trickles_past_the_timeout_ends(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = iter([0.0, 1.0, 1.0, 1.0, 1.0, 99.0])
+    monkeypatch.setattr("rag.llm.time.monotonic", lambda: next(clock))
+    llm, _ = streaming((200, sse("a", "b", "c")))
+    with pytest.raises(LLMError, match="middle of its answer"):
+        llm.stream("s", "q", lambda _t: None)

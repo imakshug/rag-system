@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from fakes import FakeDocumentStore, FakeEmbedder
+from test_parsing import make_pdf
 
 from rag.document_store import StoredDocument, decode_vector, encode_vector
 from rag.parsing import FileTooLargeError, UploadError
@@ -46,6 +47,22 @@ def test_upload_is_stored_and_searchable_by_its_own_chunks() -> None:
     assert hits[0].chunk.text == "## Storage\n\nKeep basil in water."
     assert hits[0].chunk.heading == "Cooking > Storage"
     assert {h.chunk.source for h in hits} == {"recipes.md"}
+
+
+def test_pdf_chunks_keep_their_pages_after_reloading() -> None:
+    uploads, _, clock = make(chunk_size=60)
+    data = make_pdf(["First page about pasta and salt.", "", "Third page about basil and water."])
+    result = uploads.add("book.pdf", data)
+    clock.now += CACHE_MAX_AGE  # so the chunks come back from the store
+    chunks = uploads.searcher(result.document_id).chunks()
+    assert [(c.page, c.page_end) for c in chunks] == [(1, 1), (3, 3)]
+
+
+def test_pages_are_right_when_front_matter_is_cut() -> None:
+    uploads, _, _ = make()
+    data = make_pdf(["---", "---", "Body text."])
+    document_id = uploads.add("book.pdf", data).document_id
+    assert [c.page for c in uploads.searcher(document_id).chunks()] == [3]
 
 
 def test_document_ids_are_unique() -> None:

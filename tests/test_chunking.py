@@ -313,6 +313,19 @@ def test_chunk_contract_rejects_invalid_values(changes: dict[str, object]) -> No
         Chunk.model_validate(valid | changes)
 
 
+def test_page_starts_label_chunks_without_moving_them() -> None:
+    pages = ["one " * 20, "", "two " * 20, "three " * 5]
+    body = "\n\n".join(p.strip() for p in pages)
+    starts = [body.index("one"), body.index("two") - 2, body.index("two"), body.index("three")]
+
+    plain = chunk_document("a.pdf", body, 100, 10)
+    paged = chunk_document("a.pdf", body, 100, 10, starts)
+
+    assert [(c.id, c.text) for c in paged] == [(c.id, c.text) for c in plain]
+    assert [(c.page, c.page_end) for c in paged] == [(1, 1), (1, 3), (3, 4)]  # overlap counts
+    assert {c.page for c in plain} == {None}
+
+
 def test_chunk_is_immutable() -> None:
     chunk = Chunk(id="0123456789abcdef", text="t", source="a.md", heading="", position=0)
 
