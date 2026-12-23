@@ -21,10 +21,10 @@ Build one phase at a time. After each phase: review the code, fix Critical and H
 | 11 | Chunk-size experiments, final held-out evaluation, answer quality | 2 | Done |
 | — | Hosting check (after Phase 4), minimal deployment (after Phase 6) | — | Hosting check: code done, deployment pending |
 | — | Streamlit interface, README, final deployment | — | Interface, README and audit done ([audit](audit.md)); deployment pending |
-| D1 | FastAPI service, Dockerfile, CI image build | — | In progress |
+| D1 | FastAPI service, Dockerfile, CI image build | — | Done (`15245f4`, `d17d438`); live status in [DEPLOY.md](DEPLOY.md) |
 | D1b | Document uploads: ask questions about your own file | — | Planned; Postgres on Neon ([details](#deployment-and-uploads)) |
-| D2 | React frontend (Vite, TypeScript) on Cloudflare Pages | — | Planned |
-| D3 | Cloud Run deployment; measure cold start, p50/p95, memory | — | Planned |
+| D2 | React frontend (Vite, TypeScript) on Cloudflare Pages | — | Frontend done (`e7b4d2a`); Pages deploy waits for D3 |
+| D3 | Cloud Run deployment; measure cold start, p50/p95, memory | — | Blocked: Google Cloud billing under verification |
 | D4 | README: architecture diagram, live link, results | — | Planned |
 
 ## Rules for every phase
