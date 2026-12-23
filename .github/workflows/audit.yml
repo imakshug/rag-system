@@ -1,0 +1,71 @@
+name: Dependency audit
+
+# Fails on any known vulnerability that is not listed below. Kept out of CI, so a new
+# advisory does not block unrelated changes; the weekly run finds advisories published
+# after the last change of dependencies.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "uv.lock"
+      - "web/package-lock.json"
+      - ".github/workflows/audit.yml"
+  pull_request:
+    paths:
+      - "uv.lock"
+      - "web/package-lock.json"
+      - ".github/workflows/audit.yml"
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.13"
+
+      - name: pip-audit
+        run: |
+          # "+cpu" is only the build of torch; PyPI knows the version without it.
+          uv export --frozen --no-hashes --no-emit-project | sed 's/+cpu//' > "$RUNNER_TEMP/requirements.txt"
+
+          # Accepted 2026-12-23: no fixed release exists. Remove a line once one does.
+          accepted=(
+            # chromadb 1.5.9: flaws of the Chroma server; it runs embedded here, without one.
+            PYSEC-2026-311
+            PYSEC-2026-3813
+            PYSEC-2026-3814
+            PYSEC-2026-3815
+            # orjson 3.13.0: comes with chromadb; our code never calls it.
+            PYSEC-2026-4403
+            PYSEC-2026-4404
+            PYSEC-2026-4405
+            PYSEC-2026-4406
+            # pillow 13.0.0: a crash in ImageMath, which we never call.
+            CVE-2026-137940
+          )
+          uvx pip-audit@2.10.1 --requirement "$RUNNER_TEMP/requirements.txt" --no-deps --disable-pip \
+            "${accepted[@]/#/--ignore-vuln=}"
+
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: npm audit
+        run: npm audit

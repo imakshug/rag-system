@@ -28,7 +28,7 @@ Checked 2026-12-23 against the working tree. "Claude" means it can be done in co
 | Favicon | `web/public/favicon.svg` |
 | Loading, empty, error and not-found states | In the UI, plus a crash page and `web/404.html` (seen in Chrome from a local static server; Cloudflare not tried) |
 | robots.txt, structured data | Built by `web/site.ts` and in `web/index.html` |
-| Web dependency audit | `npm audit`: 0 findings |
+| Web dependency audit | `npm audit`: 0 findings. Runs in `.github/workflows/audit.yml` (tested locally, not yet run on GitHub) |
 | Delete user data | "Delete document" removes the original file, its chunks, image previews and the copy in memory |
 
 ## Partly
@@ -36,7 +36,7 @@ Checked 2026-12-23 against the working tree. "Claude" means it can be done in co
 | Item | Gap |
 |---|---|
 | CD | Workflow written, never run (billing) |
-| Python dependency audit | `pip-audit`: advisories on chromadb 1.5.9, orjson 3.13.0, pillow 13.0.0; all are the newest releases, so no fix to install yet. Chroma runs embedded, not as a server; pillow now decodes uploaded images (limited to PNG, JPEG, WEBP, GIF and BMP, with a pixel cap), so re-check its advisories before going public. Not in CI |
+| Python dependency audit | `pip-audit`: advisories on chromadb 1.5.9, orjson 3.13.0, pillow 13.0.0; all are the newest releases, so no fix to install yet. `.github/workflows/audit.yml` accepts these nine advisories, each with a reason, and fails on any other: on dependency changes and every Monday (tested locally, not yet run on GitHub). Chroma runs embedded, not as a server; pillow now decodes uploaded images (limited to PNG, JPEG, WEBP, GIF and BMP, with a pixel cap), so re-check its advisories before going public |
 | Evals | FastAPI corpus, and a small upload set (`evals/uploads/`, run by hand); no images in it |
 | Prompt injection | Unit tests for fencing; two planted instructions in the upload set, not obeyed in one live run of 40 questions. No wider attack test |
 | Logging | Server logs only. One line per question and search with the seconds each step took. The access log leaves out questions and document IDs. **Open:** Cloud Run's own request log keeps full URLs; exclude it at deploy (`docs/DEPLOY.md`) |
@@ -57,7 +57,7 @@ Alerting, error tracking, uptime monitoring, analytics.
 Agreed 2026-12-23, in this order. Each step is its own change.
 
 1. Page numbers on PDF sources: done 2026-12-23.
-2. 404 page, robots.txt, sitemap, structured data and OG image: done 2026-12-23. Can be done now, no accounts needed: `npm audit` and `pip-audit` in CI; accessibility audit; a wider prompt-injection test.
+2. 404 page, robots.txt, sitemap, structured data and OG image: done 2026-12-23. Dependency audits: workflow written 2026-12-23. Can be done now, no accounts needed: accessibility audit; a wider prompt-injection test.
 3. Test set for uploaded documents: done 2026-12-23. Also done: request timing, streamed answers, a claim check on answers about uploads (off: it hid correct answers), and part summaries for whole-book questions.
 4. Restore test on a Neon branch.
 5. After the first deploy (blocked by billing): run the deploy workflow, staging, uptime monitoring, alerting, error tracking, performance monitoring, analytics. The monitoring tools need an account, so the choice is yours.
