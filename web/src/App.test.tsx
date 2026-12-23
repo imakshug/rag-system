@@ -15,6 +15,9 @@ const stored = { id: 'D'.repeat(22), filename: 'notes.md', chunks: 3 }
 // Most tests start with a document already open; upload tests clear it first.
 beforeEach(() => sessionStorage.setItem('rag.document', JSON.stringify(stored)))
 
+// The status line once the server answers, without and with an open document.
+const READY = /^Server ready\.$| is open\.$/
+
 function mockApi(routes: Record<string, Handler>) {
   const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input))
@@ -44,7 +47,7 @@ function typeAndAsk(q: string) {
 }
 
 async function askQuestion(q = 'How do path parameters work?') {
-  await screen.findByText('Server ready.')
+  await screen.findByText(READY)
   typeAndAsk(q)
 }
 
@@ -77,7 +80,7 @@ const overview = {
 }
 
 async function uploadFile(name = 'notes.md') {
-  await screen.findByText('Server ready.')
+  await screen.findByText(READY)
   const input = screen.getByLabelText('Upload a document or image')
   fireEvent.change(input, { target: { files: [new File(['# Notes'], name)] } })
 }
@@ -111,13 +114,13 @@ describe('App', () => {
     const link = await screen.findByRole('link', { name: 'Source 1' })
     expect(link.getAttribute('href')).toBe('#t1-source-1')
     expect(screen.getByRole('link', { name: 'Source 2' }).getAttribute('href')).toBe('#t1-source-2')
-    const sources = screen.getByRole('region', { name: 'Sources' })
-    expect(within(sources).getAllByRole('listitem')).toHaveLength(2)
+    expect(within(screen.getByRole('article')).getAllByRole('listitem')).toHaveLength(2)
     expect(document.getElementById('t1-source-1')?.textContent).toContain('Path Parameters')
     expect(document.getElementById('t1-source-1')?.textContent).toContain('fastapi/tutorial/path-params.md')
 
     fireEvent.click(link)
     expect((document.getElementById('t1-source-1') as HTMLDetailsElement).open).toBe(true)
+    expect(document.activeElement).toBe(document.querySelector('#t1-source-1 summary'))
   })
 
   it.each<[Partial<AskResponse>, RegExp]>([
@@ -162,7 +165,7 @@ describe('App', () => {
     await askQuestion()
     expect(await screen.findByText(/path-params\.md, page 42$/)).toBeTruthy()
     expect(screen.getByText(/path-params\.md, pages 42-43$/)).toBeTruthy()
-    const [link] = screen.getAllByText('Open page 42')
+    const [link] = screen.getAllByText('Open page 42 (new tab)')
     expect(link.getAttribute('href')).toBe(`http://api.test/documents/${stored.id}/file#page=42`)
   })
 
@@ -368,7 +371,7 @@ describe('App', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Search the document instead' }))
     await screen.findByRole('heading', { name: 'No passages found' })
     expect(fetchMock).toHaveBeenCalledTimes(5)
-    const view = screen.getByRole('link', { name: 'View document' })
+    const view = screen.getByRole('link', { name: 'View document (new tab)' })
     expect(view.getAttribute('href')).toBe(`http://api.test${documentPath}/file`)
 
     vi.stubGlobal('confirm', () => true)
@@ -376,6 +379,38 @@ describe('App', () => {
     expect(await screen.findByRole('button', { name: /Drop a document or image here/ })).toBeTruthy()
     expect(fetchMock.mock.calls.at(-1)?.[1]?.method).toBe('DELETE')
     expect(sessionStorage.getItem('rag.document')).toBeNull()
+  })
+
+  it('moves focus and says so when a document opens, and when it is closed or deleted', async () => {
+    sessionStorage.clear()
+    vi.stubGlobal('confirm', () => true)
+    mockApi({
+      '/health': healthy,
+      '/documents': accepted,
+      [documentPath]: (_url, init) => (init?.method === 'DELETE' ? new Response(null, { status: 204 }) : json(uploaded)),
+    })
+    render(<App />)
+    await screen.findByText(READY)
+    expect(document.activeElement).toBe(document.body) // the first visit leaves focus alone
+    for (const close of ['New chat', 'Delete document']) {
+      await uploadFile()
+      await screen.findByText('notes.md is open.')
+      expect(document.activeElement).toBe(screen.getByLabelText('Your question about notes.md'))
+
+      fireEvent.click(screen.getByRole('button', { name: close }))
+      const title = await screen.findByRole('heading', { name: 'What do you want to read?' })
+      expect(document.activeElement).toBe(title)
+    }
+  })
+
+  it('gives no two landmarks the same name', async () => {
+    sessionStorage.setItem('rag.document', JSON.stringify({ ...stored, overview }))
+    mockApi({ '/health': healthy, '/ask': () => json(answer) })
+    render(<App />)
+    await askQuestion()
+    await screen.findByRole('heading', { name: 'Answer' })
+    expect(screen.getAllByRole('heading', { name: 'Sources' })).toHaveLength(2)
+    expect(screen.queryByRole('region', { name: 'Sources' })).toBeNull()
   })
 
   it('keeps the document across a reload', async () => {
@@ -391,7 +426,7 @@ describe('App', () => {
       [`/documents/${stored.id}`]: () => json({ detail: 'Document storage is unavailable right now.' }, 503),
     })
     render(<App />)
-    await screen.findByText('Server ready.')
+    await screen.findByText(READY)
     vi.stubGlobal('confirm', () => false)
     fireEvent.click(screen.getByRole('button', { name: 'Delete document' }))
     expect(fetchMock).toHaveBeenCalledTimes(1)
@@ -451,7 +486,7 @@ describe('App', () => {
       '/ask': () => json({ detail: 'This document was not found; it may have expired.' }, 404),
     })
     render(<App />)
-    await screen.findByText('Server ready.')
+    await screen.findByText(READY)
     fireEvent.change(screen.getByLabelText('Your question about old.md'), { target: { value: 'q' } })
     fireEvent.click(screen.getByRole('button', { name: 'Ask' }))
     expect(await screen.findByText(/has expired or was deleted/, { selector: 'p:not([role=status])' })).toBeTruthy()
@@ -517,7 +552,7 @@ describe('App', () => {
       },
     })
     render(<App />)
-    await screen.findByText('Server ready.')
+    await screen.findByText(READY)
     for (let i = 1; i <= 6; i++) {
       typeAndAsk(`q${i}`)
       await screen.findByText(new RegExp(`^reply ${i} `))

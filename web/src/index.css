@@ -689,6 +689,8 @@ a.button {
 
 .answer {
   display: grid;
+  /* A long source title must not make the answer wider than the page. */
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--s3);
   min-width: 0;
 }

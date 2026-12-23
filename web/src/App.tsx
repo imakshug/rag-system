@@ -190,7 +190,7 @@ function Loading({ mode, since, draft }: { mode: Mode; since: number; draft: str
   )
 }
 
-function statusText(server: Server, last: Entry | undefined): string {
+function statusText(server: Server, last: Entry | undefined, doc: ActiveDocument | null): string {
   if (last?.kind === 'loading') return last.mode === 'ask' ? 'Writing an answer.' : 'Searching.'
   if (last?.kind === 'queued') return 'Question queued until the server is ready.'
   if (last?.kind === 'answer') {
@@ -202,7 +202,7 @@ function statusText(server: Server, last: Entry | undefined): string {
   }
   if (last?.kind === 'results') return `${last.hits.length} passages found.`
   if (last?.kind === 'error') return last.error.message
-  if (server.state === 'ready') return 'Server ready.'
+  if (server.state === 'ready') return doc ? `${doc.filename} is open.` : 'Server ready.'
   return server.state === 'warming' ? 'Warming up the server.' : 'The server did not start.'
 }
 
@@ -215,6 +215,9 @@ export default function App() {
   const nextId = useRef(Math.max(0, ...entries.map((e) => e.id)) + 1)
   const queued = useRef<Job | null>(null) // asked while warming up
   const lastTurn = useRef<HTMLDivElement>(null)
+  const questionBox = useRef<HTMLTextAreaElement>(null)
+  const startTitle = useRef<HTMLHeadingElement>(null)
+  const moveFocus = useRef(false)
 
   useEffect(() => saveThread(entries), [entries])
 
@@ -225,7 +228,15 @@ export default function App() {
     queued.current = null
     setEntries([])
     setQuestion('')
+    moveFocus.current = true
   }, [])
+
+  // The button that was used is now gone or disabled, which would send focus to the top of the page.
+  useEffect(() => {
+    if (!moveFocus.current) return
+    moveFocus.current = false
+    ;(doc ? questionBox : startTitle).current?.focus()
+  }, [doc, entries])
 
   const run = useCallback(async ({ id, mode: m, q, docId, history }: Job) => {
     const base = { id, mode: m, q, docId }
@@ -337,7 +348,7 @@ export default function App() {
               {doc.hasFile && (
                 // Browsers cannot show DOCX, so the server sends it as a download.
                 <a className="view" href={fileUrl(doc.id)} target="_blank" rel="noreferrer">
-                  {/\.docx$/i.test(doc.filename) ? 'Download document' : 'View document'}
+                  {/\.docx$/i.test(doc.filename) ? 'Download document' : 'View document (new tab)'}
                 </a>
               )}
               <button type="button" className="link" onClick={() => void deleteActive(doc)} disabled={upload.off}>
@@ -366,7 +377,9 @@ export default function App() {
 
             {!doc && entries.length === 0 && !uploading && (
               <div className="welcome">
-                <h2>What do you want to read?</h2>
+                <h2 ref={startTitle} tabIndex={-1}>
+                  What do you want to read?
+                </h2>
                 <p className="small">Upload a document and ask about it. Every answer shows its sources.</p>
                 <DropZone upload={upload} />
               </div>
@@ -379,7 +392,7 @@ export default function App() {
             )}
 
             <p className="visually-hidden" role="status" aria-live="polite">
-              {statusText(server, last)}
+              {statusText(server, last, doc)}
             </p>
 
             <section className="thread" aria-label="Conversation" aria-busy={busy}>
@@ -437,6 +450,7 @@ export default function App() {
             </label>
             <textarea
               id="question"
+              ref={questionBox}
               rows={1}
               value={question}
               disabled={!doc}

@@ -40,7 +40,7 @@ Checked 2026-12-23 against the working tree. "Claude" means it can be done in co
 | Evals | FastAPI corpus, and a small upload set (`evals/uploads/`, run by hand); no images in it |
 | Prompt injection | Unit tests for fencing; live test of 35 attacks, run by hand with `python -m evals.injection_run`. 2026-12-23, three runs each (105): none reached the user. **Open:** a source forged inside a document still fooled the model in 1 run of 105 (6 before the fix); the citation check withheld that answer. Not covered: attacks tried by a person over several turns, instructions in low-contrast image text, other languages than German |
 | Logging | Server logs only. One line per question and search with the seconds each step took. The access log leaves out questions and document IDs. **Open:** Cloud Run's own request log keeps full URLs; exclude it at deploy (`docs/DEPLOY.md`) |
-| Accessibility | Labels, keyboard, reduced motion; no audit |
+| Accessibility | Audited in Chrome 2026-12-23 (axe-core 4.14.1, keyboard, 320 px, 200% zoom, contrast): no WCAG A or AA rule failed in axe. Its six findings (phone overflow, lost focus, unannounced documents, citation focus, duplicate names, new tabs) were fixed and re-checked in Chrome. **Open:** cancelling a reading document still loses focus. No screen reader was used |
 | Performance monitoring | `scripts/measure.py`, run by hand |
 | Database backup and restore | Neon keeps history; restore never tested |
 | Staging | Neon `dev` branch; no staging deployment |
@@ -57,7 +57,7 @@ Alerting, error tracking, uptime monitoring, analytics.
 Agreed 2026-12-23, in this order. Each step is its own change.
 
 1. Page numbers on PDF sources: done 2026-12-23.
-2. 404 page, robots.txt, sitemap, structured data and OG image: done 2026-12-23. Dependency audits in GitHub Actions: done 2026-12-23. Wider prompt-injection test: done 2026-12-23. Can be done now, no accounts needed: accessibility audit.
+2. 404 page, robots.txt, sitemap, structured data and OG image: done 2026-12-23. Dependency audits in GitHub Actions: done 2026-12-23. Wider prompt-injection test: done 2026-12-23. Accessibility audit and fixes: done 2026-12-24.
 3. Test set for uploaded documents: done 2026-12-23. Also done: request timing, streamed answers, a claim check on answers about uploads (off: it hid correct answers), and part summaries for whole-book questions.
 4. Restore test on a Neon branch.
 5. After the first deploy (blocked by billing): run the deploy workflow, staging, uptime monitoring, alerting, error tracking, performance monitoring, analytics. The monitoring tools need an account, so the choice is yours.

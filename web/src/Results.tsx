@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import type { MouseEvent, ReactNode } from 'react'
 import { fileUrl, imageUrl } from './api'
 import type { AskResponse, Citation, SearchHit } from './api'
 
@@ -11,7 +11,7 @@ function withCitations(text: string, known: Set<number>, key: string, prefix: st
     const n = Number(part.slice(1, -1))
     if (/^\[\d+\]$/.test(part) && known.has(n)) {
       return (
-        <a key={`${key}-${i}`} className="cite" aria-label={`Source ${n}`} href={`#${prefix}-source-${n}`} onClick={() => openSource(`${prefix}-source-${n}`)}>
+        <a key={`${key}-${i}`} className="cite" aria-label={`Source ${n}`} href={`#${prefix}-source-${n}`} onClick={(e) => openSource(e, `${prefix}-source-${n}`)}>
           {n}
         </a>
       )
@@ -68,9 +68,13 @@ const snippet = (text: string) => text.trim().split(/\s+/).slice(0, 7).join(' ')
 // so show a plain note instead of the raw marker. Display only: the stored chunk is unchanged.
 const passage = (text: string) => text.replace(/^\{\*.*\*\}[ \t]*$/gm, '[code example not included]')
 
-function openSource(id: string) {
+function openSource(e: MouseEvent, id: string) {
   const el = document.getElementById(id)
-  if (el instanceof HTMLDetailsElement) el.open = true
+  if (!(el instanceof HTMLDetailsElement)) return
+  e.preventDefault() // following the link would take focus away again
+  el.open = true
+  el.scrollIntoView?.()
+  el.querySelector('summary')?.focus({ preventScroll: true })
 }
 
 // A preview that cannot be loaded (document expired or deleted) is hidden, not shown broken.
@@ -114,7 +118,7 @@ function Evidence({ item, documentId }: { item: Passage; documentId?: string }) 
       )}
       {documentId && page && (
         <a className="open-page" href={fileUrl(documentId, page)} target="_blank" rel="noreferrer">
-          Open page {page}
+          Open page {page} (new tab)
         </a>
       )}
     </>
@@ -164,8 +168,8 @@ type SourcesProps = { citations: Citation[]; prefix: string; documentId?: string
 export function Sources({ citations, prefix, documentId }: SourcesProps) {
   if (citations.length === 0) return null
   return (
-    <section aria-labelledby={`${prefix}-sources-title`}>
-      <h3 id={`${prefix}-sources-title`}>Sources</h3>
+    <div>
+      <h3>Sources</h3>
       <ol className="sources">
         {citations.map((c) => (
           <li key={c.n}>
@@ -182,7 +186,7 @@ export function Sources({ citations, prefix, documentId }: SourcesProps) {
           </li>
         ))}
       </ol>
-    </section>
+    </div>
   )
 }
 
