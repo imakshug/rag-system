@@ -89,22 +89,33 @@ def pdf(pages: int, seed: int) -> bytes:
     return bytes(out)
 
 
-def used(container: str) -> tuple[int, int]:
-    """Bytes the container cannot give back, and the same plus the files it has mapped.
+def parse(text: str) -> tuple[int, int]:
+    """From memory.stat and /proc/1/status: bytes the container cannot give back, and the
+    same plus the model and library files the API has mapped.
 
     The page cache is left out: Linux drops it when memory runs short. /tmp is a tmpfs, so
-    files written there count, as they do on Cloud Run.
+    files written there count, as they do on Cloud Run. Mapped files are read from the
+    process, because the container's own count leaves out files that were loaded before it.
     """
-    text = subprocess.run(  # noqa: S603
-        ["docker", "exec", container, "cat", "/sys/fs/cgroup/memory.stat"],  # noqa: S607
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=30,
-    ).stdout
-    stat = {name: int(value) for name, value in (line.split() for line in text.splitlines())}
+    stat = {
+        line.split()[0]: int(line.split()[1]) for line in text.splitlines() if line[:1].islower()
+    }
+    mapped = next(line for line in text.splitlines() if line.startswith("RssFile:")).split()[1]
     private = stat["anon"] + stat["shmem"] + stat.get("kernel", 0)
-    return private, private + stat["file_mapped"]
+    return private, private + int(mapped) * 1024
+
+
+def used(container: str) -> tuple[int, int]:
+    files = ["/sys/fs/cgroup/memory.stat", "/proc/1/status"]  # 1: the API itself
+    return parse(
+        subprocess.run(  # noqa: S603
+            ["docker", "exec", container, "cat", *files],  # noqa: S607
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=30,
+        ).stdout
+    )
 
 
 class Sampler(threading.Thread):
@@ -121,7 +132,7 @@ class Sampler(threading.Thread):
             phase = self.phase
             try:
                 now = used(self.container)
-            except (subprocess.SubprocessError, KeyError, ValueError):
+            except (subprocess.SubprocessError, KeyError, ValueError, StopIteration):
                 self.missed += 1
             else:
                 old = self.peaks.get(phase, (0, 0))
