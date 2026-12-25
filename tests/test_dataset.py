@@ -1,6 +1,7 @@
 """Phase 7 tests: evaluation dataset loading and validation."""
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,7 @@ from conftest import PROJECT_ROOT
 from evals.dataset import (
     QUESTIONS_FILE,
     DatasetError,
+    code_version,
     dataset_hash,
     load_questions,
     load_unanswerable,
@@ -134,6 +136,25 @@ def test_hash_changes_with_content(tmp_path: Path) -> None:
     path.write_text("b\n", encoding="utf-8")
 
     assert first != dataset_hash(path) and len(first) == 64
+
+
+def test_code_version_names_the_commit_and_uncommitted_changes(tmp_path: Path) -> None:
+    def git(*args: str) -> str:
+        who = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+        command = ["git", *who, *args]
+        return subprocess.run(
+            command, cwd=tmp_path, check=True, capture_output=True, text=True
+        ).stdout
+
+    git("init")
+    (tmp_path / "a.py").write_text("1\n", encoding="utf-8")
+    git("add", "a.py")
+    git("commit", "-m", "first")
+    git("tag", "-a", "v1", "-m", "v1")  # a tag must not replace the commit
+    commit = git("rev-parse", "HEAD").strip()
+    assert code_version(tmp_path) == commit
+    (tmp_path / "a.py").write_text("2\n", encoding="utf-8")
+    assert code_version(tmp_path) == f"{commit}-dirty"
 
 
 def test_the_real_dataset_is_valid() -> None:

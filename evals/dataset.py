@@ -11,6 +11,7 @@ near-copies of development ones.
 import hashlib
 import json
 import re
+import subprocess
 import sys
 from collections import Counter
 from collections.abc import Sequence
@@ -29,6 +30,17 @@ EXPECTED_SPLITS = {"dev": 35, "heldout": 15}
 MIN_UNANSWERABLE = 10
 NEAR_DUPLICATE = 0.8  # word-set overlap (Jaccard) at or above this is a near-duplicate
 _WORD = re.compile(r"[a-z0-9]+")
+
+
+def code_version(folder: Path) -> str:
+    """The git commit, ending in "-dirty" when tracked files have uncommitted changes."""
+    command = ["git", "describe", "--always", "--dirty", "--abbrev=40", "--exclude=*"]
+    done = subprocess.run(command, cwd=folder, capture_output=True, text=True)  # noqa: S603
+    return done.stdout.strip() or "unknown"
+
+
+# Saved with every result. Read at import: the files may change while a long run is going.
+CODE_VERSION = code_version(EVALS_DIR)
 
 
 class DatasetError(ValueError):

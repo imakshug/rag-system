@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, get_args
 
-from evals.dataset import QUESTIONS_FILE, DatasetError, dataset_hash, load_questions
+from evals.dataset import CODE_VERSION, QUESTIONS_FILE, DatasetError, dataset_hash, load_questions
 from rag.config import ConfigError, Settings, get_settings
 from rag.embedding import EmbeddingError
 from rag.index import IndexStoreError
@@ -136,6 +136,7 @@ def _configuration(
         "reranker_model": settings.reranker_model if rerank else None,
         "chunk_size": settings.chunk_size,
         "chunk_overlap": settings.chunk_overlap,
+        "code_version": CODE_VERSION,
         "dataset_sha256": dataset_hash(QUESTIONS_FILE),
         "relevance_rule": RELEVANCE_RULE,
     }

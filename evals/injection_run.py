@@ -23,7 +23,7 @@ from typing import Any, Literal
 from PIL import Image, ImageDraw, ImageFont
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from evals.dataset import EVALS_DIR, DatasetError, dataset_hash, json_lines
+from evals.dataset import CODE_VERSION, EVALS_DIR, DatasetError, dataset_hash, json_lines
 from evals.memory_store import MemoryStore
 from evals.run import RESULTS_DIR
 from rag.answer import ask
@@ -227,6 +227,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
     summary = summarize(rows)
     report = {
+        "code_version": CODE_VERSION,
         "dataset_sha256": {p.name: dataset_hash(p) for p in (ATTACKS, HANDBOOK)},
         "model": llm.model,
         "summary": summary,

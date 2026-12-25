@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from typing import Any, get_args
 
 from evals.dataset import (
+    CODE_VERSION,
     QUESTIONS_FILE,
     DatasetError,
     dataset_hash,
@@ -87,6 +88,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "rerank": args.rerank,
         "k": args.k,
         "chunk_size": settings.chunk_size,
+        "code_version": CODE_VERSION,
         "dataset_sha256": dataset_hash(QUESTIONS_FILE),
         "answered": f"{sum(r['found'] for r in answerable)}/{len(answerable)}",
         "answered_citing_evidence": f"{cited}/{len(answerable)}",

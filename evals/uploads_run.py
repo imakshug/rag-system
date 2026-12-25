@@ -23,7 +23,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from evals.dataset import EVALS_DIR, DatasetError, dataset_hash, json_lines
+from evals.dataset import CODE_VERSION, EVALS_DIR, DatasetError, dataset_hash, json_lines
 from evals.memory_store import MemoryStore
 from evals.run import (
     RESULTS_DIR,
@@ -304,6 +304,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(json.dumps(measure_claims(load_claims(), searchers, llm), indent=2))
             return 0
         report: dict[str, Any] = {
+            "code_version": CODE_VERSION,
             "dataset_sha256": {
                 p.relative_to(FOLDER).as_posix(): dataset_hash(p)
                 for p in [*sorted(FOLDER.glob("*.jsonl")), *sorted(DOCUMENTS.iterdir())]
