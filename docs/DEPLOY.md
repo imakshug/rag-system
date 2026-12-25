@@ -204,7 +204,7 @@ The local peak was about 1.8 GB of a planned 2 GiB, measured on Windows. A conta
 ### Order
 
 1. Done 2026-12-25: upload limit setting, held progress requests, concurrency 10, Memory workflow.
-2. Memory workflow, first run ([51802222486](https://github.com/imakshug/rag-system/actions/runs/51802222486), 2 GB, 1 CPU): a full book of 1,000 pages and 2,986 sections was read in 11.4 minutes and the container was not killed. Peak 1,091 MiB, **without** the model and library files, which the script missed. Run it again with the corrected script and 25-megapixel images, then pick 2 or 4 GiB. It has no model key, so summaries and image descriptions are not in the measurement.
+2. Memory workflow, first run ([51802222486](https://github.com/imakshug/rag-system/actions/runs/51802222486), 2 GB, 1 CPU): a full book of 1,000 pages and 2,986 sections was read in 11.4 minutes and the container was not killed. Peak 1,091 MiB, **without** the model and library files, which the script missed. Second run ([51805308269](https://github.com/imakshug/rag-system/actions/runs/51805308269)), with 25-megapixel images: read in 8.8 minutes, not killed, but the script failed to take any memory reading. Run it once more with the corrected script, then pick 2 or 4 GiB. It has no model key, so summaries and image descriptions are not in the measurement.
 3. After billing: deploy, read a 300-page book on the real site, then check progress, memory and the bill.
 
 With request-based billing and 4 GiB, 25 free hours cover about 200 books of 300 pages a month, questions and cold starts not counted. The free tier is shared by every project on the same billing account.

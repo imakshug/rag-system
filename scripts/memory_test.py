@@ -97,12 +97,9 @@ def parse(text: str) -> tuple[int, int]:
     files written there count, as they do on Cloud Run. Mapped files are read from the
     process, because the container's own count leaves out files that were loaded before it.
     """
-    stat = {
-        line.split()[0]: int(line.split()[1]) for line in text.splitlines() if line[:1].islower()
-    }
-    mapped = next(line for line in text.splitlines() if line.startswith("RssFile:")).split()[1]
-    private = stat["anon"] + stat["shmem"] + stat.get("kernel", 0)
-    return private, private + int(mapped) * 1024
+    fields = {line.split()[0]: line.split()[1:] for line in text.splitlines() if line.strip()}
+    private = sum(int(fields[name][0]) for name in ("anon", "shmem", "kernel"))
+    return private, private + int(fields["RssFile:"][0]) * 1024  # that one is in kB
 
 
 def used(container: str) -> tuple[int, int]:
@@ -132,7 +129,7 @@ class Sampler(threading.Thread):
             phase = self.phase
             try:
                 now = used(self.container)
-            except (subprocess.SubprocessError, KeyError, ValueError, StopIteration):
+            except subprocess.SubprocessError:
                 self.missed += 1
             else:
                 old = self.peaks.get(phase, (0, 0))
@@ -240,6 +237,7 @@ def main() -> int:
     parser.add_argument("--pages", type=int, default=1000)
     args = parser.parse_args()
 
+    print(f"First reading: {used(args.container)}", flush=True)  # fail now, not after the book
     sampler = Sampler(args.container)
     sampler.start()
     error = ""
