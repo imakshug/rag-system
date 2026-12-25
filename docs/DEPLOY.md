@@ -139,6 +139,14 @@ Rollback:
 - Previous revision: `gcloud run revisions list --service rag-api --region us-east1`, then `gcloud run services update-traffic rag-api --region us-east1 --to-revisions <REVISION>=100`. Every image stays on GHCR, tagged by commit, so any earlier revision can be restored.
 - Take it offline: `gcloud run services delete rag-api --region us-east1` (no cost when deleted).
 
+Database restore (tested 2026-12-24 on a temporary branch):
+
+- Neon's free plan keeps **6 hours** of history. Data lost earlier than that cannot be recovered; there is no other backup.
+- Check first: `neon branches create --name restore-check --parent <BRANCH>`, then `neon branches restore restore-check "<BRANCH>@<UTC time, e.g. 2026-12-23T18:35:10Z>"`. Look at the data there; the branch itself is unchanged. Creating a branch prints its password, so do not share that output.
+- Then restore for real: `neon branches restore <BRANCH> "^self@<UTC time>" --preserve-under-name before-restore`. Everything written after that time is lost from the branch, but kept in `before-restore`. This last command has not been run.
+- Delete the branches you no longer need: `neon branches delete <NAME>`.
+- For the same 6 hours, a document a user deleted can still be recovered this way.
+
 Measurements: not taken yet.
 
 ## Cloudflare Pages

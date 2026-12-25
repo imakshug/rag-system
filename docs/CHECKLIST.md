@@ -42,7 +42,7 @@ Checked 2026-12-23 against the working tree. "Claude" means it can be done in co
 | Logging | Server logs only. One line per question and search with the seconds each step took. The access log leaves out questions and document IDs. **Open:** Cloud Run's own request log keeps full URLs; exclude it at deploy (`docs/DEPLOY.md`) |
 | Accessibility | Audited in Chrome 2026-12-23 (axe-core 4.14.1, keyboard, 320 px, 200% zoom, contrast): no WCAG A or AA rule failed in axe. Its six findings (phone overflow, lost focus, unannounced documents, citation focus, duplicate names, new tabs) were fixed and re-checked in Chrome. **Open:** cancelling a reading document still loses focus. No screen reader was used |
 | Performance monitoring | `scripts/measure.py`, run by hand |
-| Database backup and restore | Neon keeps history; restore never tested |
+| Database backup and restore | Restore tested 2026-12-24 on a temporary Neon branch: a deleted document came back with its text, overview and identical file, and the other 11 documents were unchanged; the restore took 10 s. Steps in `docs/DEPLOY.md`. **Open:** the free plan keeps only 6 hours of history, and there is no other backup |
 | Staging | Neon `dev` branch; no staging deployment |
 | Caching | Models, and the 4 most recently used documents for an hour, in memory; answers are not cached |
 
@@ -59,7 +59,7 @@ Agreed 2026-12-23, in this order. Each step is its own change.
 1. Page numbers on PDF sources: done 2026-12-23.
 2. 404 page, robots.txt, sitemap, structured data and OG image: done 2026-12-23. Dependency audits in GitHub Actions: done 2026-12-23. Wider prompt-injection test: done 2026-12-23. Accessibility audit and fixes: done 2026-12-24.
 3. Test set for uploaded documents: done 2026-12-23. Also done: request timing, streamed answers, a claim check on answers about uploads (off: it hid correct answers), and part summaries for whole-book questions.
-4. Restore test on a Neon branch.
+4. Restore test on a Neon branch: done 2026-12-24.
 5. After the first deploy (blocked by billing): run the deploy workflow, staging, uptime monitoring, alerting, error tracking, performance monitoring, analytics. The monitoring tools need an account, so the choice is yours.
 
 ## Not needed here
