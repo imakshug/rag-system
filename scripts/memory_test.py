@@ -25,7 +25,7 @@ from typing import Any
 
 FILE_BYTES = 29_000_000  # just under the 30 MB the deployed service accepts
 IMAGES = 20  # MAX_IMAGES in rag/images.py
-WIDTH, HEIGHT = 4300, 4300  # the most pypdf decodes: 75 MB at 4 bytes a pixel
+WIDTH, HEIGHT = 5000, 5000  # MAX_PIXELS in rag/images.py
 WAITING = 3  # more files in the queue behind the one being read
 SEARCH_EVERY_SECONDS = 30
 MIB = 1024 * 1024
@@ -40,7 +40,7 @@ def pdf(pages: int, seed: int) -> bytes:
     def stream(head: str, data: bytes) -> bytes:
         return f"<< {head} /Length {len(data)} >>\nstream\n".encode() + data + b"\nendstream"
 
-    noise = FILE_BYTES // IMAGES - 330_000  # the rest is text and blank pixels
+    noise = FILE_BYTES // IMAGES - 420_000  # the rest is text and blank pixels
     raw_size = WIDTH * HEIGHT * 3
     for _ in range(IMAGES):
         pixels = zlib.compress(os.urandom(noise) + bytes(raw_size - noise), 1)

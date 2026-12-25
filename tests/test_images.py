@@ -2,6 +2,7 @@
 
 import io
 import time
+import zlib
 
 import docx
 import pytest
@@ -9,6 +10,7 @@ from fakes import FakeDocumentStore, FakeEmbedder, upload
 from fastapi.testclient import TestClient
 from PIL import Image
 from pypdf import PdfReader, PdfWriter
+from pypdf.generic import DictionaryObject, NameObject, NumberObject, StreamObject
 from test_api import FakeLLM, FakeRetriever
 
 from api.main import Services, create_app
@@ -68,6 +70,42 @@ def test_pdf_images_are_tagged_by_page() -> None:
     assert [i.label for i in parsed.images] == ["page 1, image 1", "page 2, image 1"]
     assert [i.page for i in parsed.images] == [1, 2]
     assert parsed.text.strip() == ""  # an image-only PDF is accepted for the model to read
+
+
+@pytest.mark.parametrize(("mode", "filter_"), [("RGB", "DCT"), ("RGB", "Flate"), ("CMYK", "Flate")])
+def test_pdf_images_up_to_our_own_size_limit_are_read(mode: str, filter_: str) -> None:
+    side = 5000
+    assert side * side == images.MAX_PIXELS
+    image = Image.new(mode, (side, side), 0)
+    if filter_ == "DCT":
+        out = io.BytesIO()
+        image.save(out, "JPEG")
+        data = out.getvalue()
+    else:
+        data = zlib.compress(image.tobytes(), 1)
+    writer = PdfWriter()
+    page = writer.add_blank_page(100, 100)
+    drawing = StreamObject()
+    drawing.set_data(data)
+    drawing.update(
+        {
+            NameObject("/Type"): NameObject("/XObject"),
+            NameObject("/Subtype"): NameObject("/Image"),
+            NameObject("/Width"): NumberObject(side),
+            NameObject("/Height"): NumberObject(side),
+            NameObject("/BitsPerComponent"): NumberObject(8),
+            NameObject("/ColorSpace"): NameObject("/DeviceRGB" if mode == "RGB" else "/DeviceCMYK"),
+            NameObject("/Filter"): NameObject(f"/{filter_}Decode"),
+        }
+    )
+    xobjects = DictionaryObject({NameObject("/Im0"): writer._add_object(drawing)})
+    page[NameObject("/Resources")] = DictionaryObject({NameObject("/XObject"): xobjects})
+    content = StreamObject()
+    content.set_data(b"/Im0 Do")
+    page[NameObject("/Contents")] = writer._add_object(content)
+    out = io.BytesIO()
+    writer.write(out)
+    assert [i.label for i in parse_upload("scan.pdf", out.getvalue()).images] == ["page 1, image 1"]
 
 
 def test_pdf_image_drawn_on_every_page_is_read_once() -> None:

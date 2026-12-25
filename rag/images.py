@@ -157,12 +157,20 @@ def pdf_candidates(pages: Sequence[Any]) -> Iterator[Candidate]:
 
 
 def _pdf_loader(page: Any, path: list[str], xobject: Any) -> Callable[[], Image.Image]:
+    from pypdf import apply_configuration
+
     def load() -> Image.Image:
         # Declared sizes, checked before pypdf inflates anything.
         for part in (xobject, xobject.get("/SMask")):
             if part is not None:
                 check_size(int(part["/Width"]), int(part["/Height"]))
-        image: Image.Image = page.images[path[0] if len(path) == 1 else path].image
+        # pypdf's own 75 MB limits refuse color images above 18.75 of our 25 megapixels:
+        # Pillow stores 4 bytes a pixel, and a stream may add one byte a row.
+        with apply_configuration(
+            image_maximum_buffer_size=MAX_PIXELS * 4,
+            zlib_maximum_output_length=MAX_PIXELS * 4 + MAX_SIDE,
+        ):
+            image: Image.Image = page.images[path[0] if len(path) == 1 else path].image
         return image
 
     return load
