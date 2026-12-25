@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { ApiError, MAX_UPLOAD_MB, UPLOAD_ACCEPT, deleteDocument, documentStatus, uploadDocument } from './api'
+import { ApiError, UPLOAD_ACCEPT, deleteDocument, documentStatus, uploadDocument } from './api'
 import type { DocumentStatus, Overview } from './api'
 
 export type ActiveDocument = { id: string; filename: string; chunks: number; overview?: Overview | null; imagesSkipped?: number; hasFile?: boolean }
@@ -14,8 +14,7 @@ type State =
   | { kind: 'deleting' }
 
 const READING_KEY = 'rag.reading'
-const FAST_POLLS = 10 // one second apart, so short documents open quickly
-const POLL_MS = 4_000
+const RETRY_MS = 4_000
 const MAX_FAILED_POLLS = 40
 
 function loadReading(): State {
@@ -29,19 +28,21 @@ function loadReading(): State {
 }
 
 // One hidden file input serves every upload button and the drop area.
-export function useUpload(onUploaded: (doc: ActiveDocument) => void, disabled: boolean) {
+export function useUpload(onUploaded: (doc: ActiveDocument) => void, disabled: boolean, maxMb?: number) {
   const [state, setState] = useState<State>(loadReading)
   const input = useRef<HTMLInputElement>(null)
   const readingId = state.kind === 'reading' ? state.id : null
   const off = disabled || state.kind === 'uploading' || state.kind === 'reading' || state.kind === 'deleting'
 
   // The server reads the document in the background: ask how far it is until it is done.
-  // The ID is kept in storage, so a reloaded page carries on.
+  // It holds each request until something changes, and the next one follows at once, without
+  // a timer: Cloud Run reads only while a request is open, and browsers slow the timers of
+  // hidden tabs down to one a minute. The ID is kept in storage, so a reloaded page carries on.
   useEffect(() => {
     if (!readingId) return
     let live = true
     let timer: ReturnType<typeof setTimeout>
-    let polls = 0
+    let seen: number | undefined
     let failed = 0
 
     function fail(message: string) {
@@ -49,8 +50,10 @@ export function useUpload(onUploaded: (doc: ActiveDocument) => void, disabled: b
     }
 
     async function poll(id: string) {
+      const asked = Date.now()
+      let again = false
       try {
-        const status = await documentStatus(id)
+        const status = await documentStatus(id, seen)
         if (!live) return
         failed = 0
         if (status.status === 'failed') {
@@ -69,6 +72,9 @@ export function useUpload(onUploaded: (doc: ActiveDocument) => void, disabled: b
           return
         }
         setState((s) => (s.kind === 'reading' && s.id === id ? { ...s, status } : s))
+        // Same version and no wait: the server does not hold requests, so do not flood it.
+        again = status.version !== seen || Date.now() - asked > 1_000
+        seen = status.version
       } catch (err) {
         if (!live) return
         if (err instanceof ApiError && err.status === 404) {
@@ -76,7 +82,8 @@ export function useUpload(onUploaded: (doc: ActiveDocument) => void, disabled: b
         }
         if (++failed >= MAX_FAILED_POLLS) return fail('Lost contact with the server while it was reading your document. Upload it again.')
       }
-      timer = setTimeout(() => void poll(id), ++polls <= FAST_POLLS ? 1_000 : POLL_MS)
+      if (again) void poll(id)
+      else timer = setTimeout(() => void poll(id), RETRY_MS)
     }
 
     void poll(readingId)
@@ -99,8 +106,8 @@ export function useUpload(onUploaded: (doc: ActiveDocument) => void, disabled: b
 
   async function send(file: File | undefined) {
     if (!file || off) return
-    if (file.size > MAX_UPLOAD_MB * 1_000_000) {
-      setState({ kind: 'error', message: `The file was not accepted: it is larger than ${MAX_UPLOAD_MB} MB.` })
+    if (maxMb && file.size > maxMb * 1_000_000) {
+      setState({ kind: 'error', message: `The file was not accepted: it is larger than ${maxMb} MB.` })
       return
     }
     const started = Date.now()
@@ -147,7 +154,7 @@ export function useUpload(onUploaded: (doc: ActiveDocument) => void, disabled: b
     />
   )
 
-  return { state, off, field, send, remove, pick: () => input.current?.click() }
+  return { state, off, maxMb, field, send, remove, pick: () => input.current?.click() }
 }
 
 

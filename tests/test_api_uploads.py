@@ -1,7 +1,9 @@
 """HTTP API tests for document uploads, with a fake store, embedder and model."""
 
 import re
-from collections.abc import Iterator
+import threading
+import time
+from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
 
 import pytest
@@ -9,12 +11,13 @@ from fakes import FakeDocumentStore, FakeEmbedder, upload
 from fastapi.testclient import TestClient
 from test_api import CHUNK, FakeLLM, FakeRetriever
 
+import api.main
 from api.main import UPLOAD_LIMIT, UPLOADS_OFF, Services, create_app
 from rag.claims import CHECK_PROMPT
 from rag.config import Settings
 from rag.llm import Completion
 from rag.parsing import MAX_UPLOAD_BYTES
-from rag.uploads import Uploads
+from rag.uploads import EMBED_BATCH, Uploads
 
 DOC = b"# Cooking\n\nBoil pasta for nine minutes.\n\n## Storage\n\nKeep basil in water.\n"
 
@@ -160,6 +163,127 @@ def test_unreadable_uploads_fail_with_the_reason(
 ) -> None:
     body = upload(client, name, data)
     assert body["status"] == "failed" and message in body["error"]
+
+
+def test_upload_limit_is_one_setting_the_page_can_read() -> None:
+    settings = Settings(_env_file=None, max_upload_mb=1)
+    uploads = Uploads(FakeDocumentStore(), FakeEmbedder(), 1200, 0)
+    with TestClient(create_app(settings, lambda _s: Services(FakeRetriever(), None, uploads))) as c:
+        assert c.get("/health").json()["max_upload_mb"] == 1
+        for size in (1_000_001, 1_200_000):  # inside and beyond the form's own overhead
+            response = c.post("/documents", files=file("big.txt", b"a" * size))
+            assert (response.status_code, response.json()["detail"]) == (
+                413,
+                "The file is larger than 1 MB.",
+            )
+        assert c.post("/documents", files=file("fits.txt", b"a" * 1_000_000)).status_code == 202
+
+
+HELD = 30.0
+
+
+class GatedEmbedder(FakeEmbedder):
+    """Reads one batch each time the test lets it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.gate = threading.Semaphore(0)
+
+    def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
+        assert self.gate.acquire(timeout=10)
+        return super().embed_documents(texts)
+
+
+@pytest.fixture
+def reading(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[TestClient, GatedEmbedder, str]]:
+    """A document of two batches whose text is out and whose first batch is waiting."""
+    # Far longer than any answer takes, so "at once" below does not depend on a fast machine.
+    monkeypatch.setattr(api.main, "PROGRESS_WAIT_SECONDS", HELD)
+    monkeypatch.setattr(api.main, "PROGRESS_CHECK_SECONDS", 0.01)
+    embedder = GatedEmbedder()
+    uploads = Uploads(FakeDocumentStore(), embedder, 100, 0)
+    text = "\n\n".join(f"Paragraph {i} " + "word " * 15 for i in range(EMBED_BATCH + 5))
+    with TestClient(
+        create_app(Settings(_env_file=None), lambda _s: Services(FakeRetriever(), None, uploads))
+    ) as c:
+        accepted = c.post("/documents", files=file("long.txt", text.encode())).json()
+        path = f"/documents/{accepted['document_id']}"
+        deadline = time.monotonic() + 10
+        while not c.get(path).json()["total"]:
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        yield c, embedder, path
+        embedder.gate.release(10)
+
+
+def test_progress_request_is_held_until_something_changes(
+    reading: tuple[TestClient, GatedEmbedder, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    c, embedder, path = reading
+    first = c.get(path).json()
+
+    with monkeypatch.context() as short:
+        short.setattr(api.main, "PROGRESS_WAIT_SECONDS", 0.3)
+        start = time.monotonic()
+        same = c.get(path, params={"seen": first["version"]}).json()
+        assert time.monotonic() - start >= 0.3 and same == first  # nothing changed: the full wait
+
+    # A change the client has not seen yet is answered at once.
+    start = time.monotonic()
+    c.get(path, params={"seen": first["version"] - 1})
+    assert time.monotonic() - start < HELD / 2
+
+    threading.Timer(0.1, embedder.gate.release).start()
+    start = time.monotonic()
+    changed = c.get(path, params={"seen": first["version"]}).json()
+    assert time.monotonic() - start < HELD / 2
+    assert (changed["status"], changed["done"]) == ("reading", EMBED_BATCH)
+
+    threading.Timer(0.1, embedder.gate.release).start()
+    body = changed
+    while body["status"] == "reading":
+        body = c.get(path, params={"seen": body["version"]}).json()
+    assert body["status"] == "ready"
+
+
+def test_held_progress_request_ends_when_the_reading_fails_or_is_cancelled(
+    reading: tuple[TestClient, GatedEmbedder, str],
+) -> None:
+    c, embedder, path = reading
+    version = c.get(path).json()["version"]
+    threading.Timer(0.1, lambda: c.delete(path)).start()
+    start = time.monotonic()
+    c.get(path, params={"seen": version})
+    assert time.monotonic() - start < HELD / 2
+    embedder.gate.release()
+
+    embedder.fail_after = 0
+    embedder.gate.release()
+    path = f"/documents/{c.post('/documents', files=file()).json()['document_id']}"
+    body = c.get(path).json()
+    while body["status"] in ("waiting", "reading"):
+        body = c.get(path, params={"seen": body["version"]}).json()
+    assert body["status"] == "failed"
+
+
+def test_held_progress_requests_do_not_block_other_requests(
+    reading: tuple[TestClient, GatedEmbedder, str],
+) -> None:
+    c, _, path = reading
+    version = c.get(path).json()["version"]
+    # More than the 40 worker threads that serve the ordinary endpoints.
+    held = [
+        threading.Thread(target=c.get, args=(path,), kwargs={"params": {"seen": version}})
+        for _ in range(60)
+    ]
+    for thread in held:
+        thread.start()
+    time.sleep(0.5)
+    assert c.get("/health").status_code == 200
+    assert all(thread.is_alive() for thread in held)  # answered while every one was held
+    c.delete(path)
+    for thread in held:
+        thread.join()
 
 
 def test_finished_document_is_found_after_a_restart() -> None:

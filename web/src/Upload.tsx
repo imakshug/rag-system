@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
 import type { DragEvent } from 'react'
-import { MAX_UPLOAD_MB } from './api'
 import { useElapsed } from './useElapsed'
 import type { Upload } from './useUpload'
 
@@ -27,7 +26,7 @@ export function DropZone({ upload }: { upload: Upload }) {
     >
       <Icon name="upload" />
       <strong>Drop a document or image here, or browse</strong>
-      <span className="small">PDF, DOCX, TXT, MD, PNG, JPG or WEBP, up to {MAX_UPLOAD_MB} MB. Deleted after 7 days without use.</span>
+      <span className="small">PDF, DOCX, TXT, MD, PNG, JPG or WEBP{upload.maxMb ? `, up to ${upload.maxMb} MB` : ''}. Deleted after 7 days without use.</span>
     </button>
   )
 }
@@ -37,10 +36,10 @@ type Step = { title: string; note: string; done?: number; total?: number }
 function currentStep(state: Upload['state']): Step {
   const status = state.kind === 'reading' ? state.status : undefined
   if (state.kind === 'uploading') return { title: 'Uploading your document', note: 'Keep this page open until the upload is done.' }
-  if (status?.status === 'waiting') return { title: 'Waiting for its turn', note: 'Another document is being read first.' }
-  if (!status?.total) return { title: 'Getting the text out', note: 'Pictures are described too, so you can ask about them.' }
+  if (status?.status === 'waiting') return { title: 'Waiting for its turn', note: 'Another document is being read first. Keep this page open.' }
+  if (!status?.total) return { title: 'Getting the text out', note: 'Pictures are described too, so you can ask about them. Keep this page open.' }
   const { done, total } = status
-  if (done < total) return { title: 'Reading your document', note: 'You can reload this page; reading goes on.', done, total }
+  if (done < total) return { title: 'Reading your document', note: 'Keep this page open until it is done; reading can pause when it is closed.', done, total }
   return { title: 'Writing a summary', note: 'Almost there. Your document opens by itself.', done, total }
 }
 

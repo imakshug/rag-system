@@ -38,7 +38,6 @@ from rag.llm import LLM, LLMError, OpenRouterClient, VisionLLM
 from rag.models import CheckResult, Chunk
 from rag.overview import Overview
 from rag.parsing import (
-    MAX_UPLOAD_BYTES,
     FileTooLargeError,
     UnsupportedFileError,
     UploadError,
@@ -54,9 +53,13 @@ ASK_LIMIT = 10  # questions per client per window: protects the shared spending 
 SEARCH_LIMIT = 30  # searches per client per window: each reranks on the single instance's CPU
 WINDOW_SECONDS = 60.0
 UPLOAD_LIMIT = 5  # uploads per client per hour: each embeds up to MAX_UPLOAD_CHUNKS on the CPU
-FILE_LIMIT = 30  # opened files per client per hour: each can be MAX_UPLOAD_BYTES of traffic
+FILE_LIMIT = 30  # opened files per client per hour: each can be a full-size upload of traffic
 UPLOAD_WINDOW_SECONDS = 3600.0
 FORM_OVERHEAD_BYTES = 64_000  # multipart boundaries and part headers around the file
+# How long a progress request is held open. Cloud Run gives CPU only while a request is
+# open, so these are also what keeps the background reading going.
+PROGRESS_WAIT_SECONDS = 20.0
+PROGRESS_CHECK_SECONDS = 0.25
 DOCUMENT_ID = r"^[A-Za-z0-9_-]{22}$"  # secrets.token_urlsafe(16)
 # For the follow-up rewrite, so rewrite plus answer fits in Cloud Run's 300 s, and for the
 # overview: at most about 93 s with both retries.
@@ -212,6 +215,11 @@ class Citation(BaseModel):
     summary: bool = False  # written by the model about those pages, not a quote
 
 
+class HealthResponse(BaseModel):
+    status: Literal["ok"] = "ok"
+    max_upload_mb: int
+
+
 class OverviewResponse(BaseModel):
     about: str  # about and summary contain [n] markers that match citations[].n
     topics: list[str]
@@ -226,6 +234,7 @@ class DocumentResponse(BaseModel):
     status: Literal["waiting", "reading", "ready", "failed"]
     done: int = 0  # sections indexed so far, while reading
     total: int = 0  # 0 until the text is extracted
+    version: int = 0  # send it back as `seen` to wait for the next change
     error: str | None = None  # why it failed
     chunks: int = 0  # this and the fields below are set once ready
     pages: int | None = None
@@ -289,6 +298,7 @@ def _status(job: Reading) -> DocumentResponse:
         status="failed" if job.error else "reading" if job.started else "waiting",
         done=job.done,
         total=job.total,
+        version=job.version,
         error=job.error,
     )
 
@@ -487,8 +497,8 @@ def create_app(
         app.add_exception_handler(error_type, _error(status))
 
     @app.get("/health")
-    def health() -> dict[str, str]:
-        return {"status": "ok"}
+    def health() -> HealthResponse:
+        return HealthResponse(max_upload_mb=settings.max_upload_mb)
 
     @app.get("/search")
     def search(
@@ -564,20 +574,36 @@ def create_app(
 
     @app.post("/documents", status_code=202)
     async def upload_document(request: Request) -> DocumentResponse:
-        """Accepts the file and answers at once; poll GET /documents/{id} until it is read."""
+        """Accepts the file and answers at once; follow GET /documents/{id} until it is read."""
         uploads()
         check(upload_limiter, request, "Too many uploads; try again in an hour.")
-        filename, data = await _read_upload(request)
+        filename, data = await _read_upload(request, settings.max_upload_mb)
         check_upload(filename, data)
         return _status(queues[0].submit(filename, data))
 
     @app.get("/documents/{document_id}")
-    def document_status(
+    async def document_status(
         document_id: Annotated[str, Path(pattern=DOCUMENT_ID)],
+        request: Request,
+        seen: Annotated[int | None, Query(ge=0)] = None,
     ) -> DocumentResponse:
+        """How far the reading is. With `seen`, the `version` of the last answer, it answers
+        when that has changed or after PROGRESS_WAIT_SECONDS, whichever comes first."""
         library = uploads()
         job = queues[0].get(document_id)
-        return _status(job) if job is not None else _ready(library.result(document_id))
+        if job is not None:
+            # Waits in the event loop, so held requests take no worker thread.
+            deadline = time.monotonic() + PROGRESS_WAIT_SECONDS
+            while (
+                job.version == seen
+                and job.finished_at is None
+                and not job.cancelled.is_set()
+                and time.monotonic() < deadline
+                and not await request.is_disconnected()
+            ):
+                await asyncio.sleep(PROGRESS_CHECK_SECONDS)
+            return _status(job)
+        return _ready(await run_in_threadpool(library.result, document_id))
 
     @app.get("/documents/{document_id}/file")
     def document_file(
@@ -623,15 +649,16 @@ def create_app(
     return app
 
 
-async def _read_upload(request: Request) -> tuple[str, bytes]:
+async def _read_upload(request: Request, max_mb: int) -> tuple[str, bytes]:
     """The uploaded file's name and bytes, from a multipart form with a `file` field.
 
     The body is counted as it arrives, so an oversized upload is cut off at the limit
     instead of being received in full first.
     """
-    too_large = FileTooLargeError(f"The file is larger than {MAX_UPLOAD_BYTES // 1_000_000} MB.")
+    max_bytes = max_mb * 1_000_000
+    too_large = FileTooLargeError(f"The file is larger than {max_mb} MB.")
     length = request.headers.get("content-length", "")
-    if length.isdigit() and int(length) > MAX_UPLOAD_BYTES + FORM_OVERHEAD_BYTES:
+    if length.isdigit() and int(length) > max_bytes + FORM_OVERHEAD_BYTES:
         raise too_large
     received = 0
 
@@ -639,7 +666,7 @@ async def _read_upload(request: Request) -> tuple[str, bytes]:
         nonlocal received
         message = await request.receive()
         received += len(message.get("body", b""))
-        if received > MAX_UPLOAD_BYTES + FORM_OVERHEAD_BYTES:
+        if received > max_bytes + FORM_OVERHEAD_BYTES:
             raise too_large
         return message
 
@@ -647,7 +674,7 @@ async def _read_upload(request: Request) -> tuple[str, bytes]:
         file = form.get("file")
         if not isinstance(file, UploadFile):
             raise HTTPException(422, "Send the document as a multipart form field named 'file'.")
-        data = await file.read(MAX_UPLOAD_BYTES + 1)
-        if len(data) > MAX_UPLOAD_BYTES:
+        data = await file.read(max_bytes + 1)
+        if len(data) > max_bytes:
             raise too_large
         return file.filename or "", data

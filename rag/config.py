@@ -93,6 +93,9 @@ class Settings(BaseSettings):
     allowed_origins: str = ""
     # Postgres for uploaded documents (e.g. a Neon pooled URL). Unset turns uploads off.
     database_url: SecretStr | None = None
+    # Largest upload the API accepts. Cloud Run refuses HTTP/1 requests over 32 MiB before
+    # they reach the API, so the deployed service sets 30. Upper bound: rag/parsing.py.
+    max_upload_mb: int = Field(default=50, gt=0, le=50)
 
     @model_validator(mode="after")
     def _check_chunking(self) -> Self:

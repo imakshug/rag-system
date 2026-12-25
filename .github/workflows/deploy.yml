@@ -71,6 +71,8 @@ jobs:
           # Startup probe: model load plus reranker warm-up took 14 to 74 s elsewhere;
           # this allows up to 240 s (24 x 10 s) before the revision counts as failed.
           # --min-instances 0 and --cpu-throttling (request-based billing) keep idle cost at $0.
+          # --concurrency 10: a page following its document keeps one request open all the time.
+          # MAX_UPLOAD_MB: Cloud Run refuses HTTP/1 requests over 32 MiB.
           gcloud run deploy "$SERVICE" \
             --project "$PROJECT_ID" \
             --region "$REGION" \
@@ -83,11 +85,11 @@ jobs:
             --cpu-throttling \
             --min-instances 0 \
             --max-instances 1 \
-            --concurrency 4 \
+            --concurrency 10 \
             --timeout 300 \
             --startup-probe "httpGet.path=/health,httpGet.port=8080,periodSeconds=10,timeoutSeconds=5,failureThreshold=24" \
             --set-secrets "$secrets" \
-            --set-env-vars "^|^ALLOWED_ORIGINS=$ALLOWED_ORIGINS|OPENROUTER_MODEL=$OPENROUTER_MODEL"
+            --set-env-vars "^|^ALLOWED_ORIGINS=$ALLOWED_ORIGINS|OPENROUTER_MODEL=$OPENROUTER_MODEL|MAX_UPLOAD_MB=30"
 
       - name: Smoke test /health
         run: |

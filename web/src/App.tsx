@@ -50,7 +50,7 @@ function saveDocument(doc: ActiveDocument | null) {
 
 type Mode = 'ask' | 'search'
 
-type Server = { state: 'warming'; since: number } | { state: 'ready' } | { state: 'down'; message: string }
+type Server = { state: 'warming'; since: number } | { state: 'ready'; maxUploadMb?: number } | { state: 'down'; message: string }
 
 type Job = { id: number; mode: Mode; q: string; docId?: string; history: Turn[] }
 
@@ -105,9 +105,9 @@ function useServer(onReady: () => void): [Server, () => void] {
     void (async () => {
       while (live) {
         try {
-          await health()
+          const { max_upload_mb } = await health()
           if (!live) return
-          setServer({ state: 'ready' })
+          setServer({ state: 'ready', maxUploadMb: max_upload_mb })
           onReady()
           return
         } catch (err) {
@@ -317,7 +317,7 @@ export default function App() {
 
   const empty = question.trim() === ''
   const ready = server.state === 'ready'
-  const upload = useUpload(chooseDocument, !ready || busy)
+  const upload = useUpload(chooseDocument, !ready || busy, server.state === 'ready' ? server.maxUploadMb : undefined)
   const uploading = upload.state.kind === 'uploading' || upload.state.kind === 'reading'
   async function deleteActive({ id, filename }: ActiveDocument) {
     if (!window.confirm(`Delete ${filename}? This also clears the chat about it.`)) return

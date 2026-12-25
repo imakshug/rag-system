@@ -147,16 +147,16 @@ Uploads need `DATABASE_URL` in `.env` (any Postgres, for example Neon's free pla
 
 | Call | Purpose | Limit per client |
 |---|---|---|
-| `GET /health` | Liveness | none |
+| `GET /health` | Liveness, and the upload limit (`max_upload_mb`) | none |
 | `GET /search?q=&k=&document_id=` | Ranked passages | 30 per minute |
 | `POST /ask` `{question, document_id?, history?}` | Cited answer or refusal; with `Accept: application/x-ndjson`, the draft as it is written, then the checked answer | 10 per minute |
 | `POST /documents` (form field `file`) | Upload, returns `document_id` at once (202); the file is read in the background | 5 per hour |
-| `GET /documents/{document_id}` | `status` (`waiting`, `reading`, `ready`, `failed`), progress, and the overview once ready | none |
+| `GET /documents/{document_id}?seen=` | `status` (`waiting`, `reading`, `ready`, `failed`), progress, and the overview once ready | none |
 | `GET /documents/{document_id}/file` | The original file | 30 per hour |
 | `GET /documents/{document_id}/images/{number}` | JPEG preview of an uploaded image | none |
 | `DELETE /documents/{document_id}` | Delete an upload | none |
 
-A document that is ready has an overview (what the document is, topics, summary, suggested questions, with citations), or `null` if the model is unavailable. `history` is up to 4 earlier `{question, answer}` turns, used to rewrite a follow-up into a standalone question. The web app always chats with an uploaded document; without `document_id`, `/search` and `/ask` use the FastAPI docs. Uploads are limited to 50 MB, 1,000 PDF pages and 3,000 chunks, and are read one at a time (about 3 chunks a second on a laptop CPU, so a 300-page book takes about 5 minutes). They are deleted after 7 days without use, or earlier, least recently used first, when all uploads together pass 600 MB, and are reachable by anyone who has their unguessable ID. There are no accounts, so do not upload confidential files.
+A document that is ready has an overview (what the document is, topics, summary, suggested questions, with citations), or `null` if the model is unavailable. `history` is up to 4 earlier `{question, answer}` turns, used to rewrite a follow-up into a standalone question. The web app always chats with an uploaded document; without `document_id`, `/search` and `/ask` use the FastAPI docs. While a document is read, send the `version` of the last status back as `seen`: the request is then held until something changes, for up to 20 s. Uploads are limited to 50 MB (`MAX_UPLOAD_MB`; 30 on Cloud Run), 1,000 PDF pages and 3,000 chunks, and are read one at a time (about 3 chunks a second on a laptop CPU, so a 300-page book takes about 5 minutes). They are deleted after 7 days without use, or earlier, least recently used first, when all uploads together pass 600 MB, and are reachable by anyone who has their unguessable ID. There are no accounts, so do not upload confidential files.
 
 Citations and search hits from a PDF carry `page` and `page_end`; the web page links to `/documents/{id}/file#page=N`. Documents uploaded before this was added have neither.
 
@@ -203,6 +203,7 @@ Settings come from environment variables or `.env` (saved as UTF-8), with enviro
 | `CHUNK_OVERLAP` | `150` | Characters shared between neighbouring chunks |
 | `SEARCH_MODE` | `hybrid` | Search used by the app and `rag.answer`: `vector`, `bm25` or `hybrid` |
 | `SEARCH_RERANK` | `true` | Rerank the top 20 with the cross-encoder (adds about 2-4 s per question on a laptop CPU) |
+| `MAX_UPLOAD_MB` | `50` | Largest upload, at most 50. The page shows this number. Cloud Run refuses requests over 32 MiB, so the deploy sets 30 |
 | `CHECK_CLAIMS` | `false` | One more model call per answer about an upload: do the cited passages support each claim? Adds about 1.6 s and hides some correct answers |
 | `EXCLUDE_PATTERNS` | none | Extra JSON list of paths under `DATA_DIR` to leave out, added to the corpus's own list in `data/exclude.txt`; `*` matches any characters |
 | `MAX_FILES` | `2000` | Ingestion stops with an error above this many files |

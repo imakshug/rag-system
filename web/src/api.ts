@@ -54,6 +54,7 @@ export type DocumentStatus = {
   status: 'waiting' | 'reading' | 'ready' | 'failed'
   done: number // sections indexed so far
   total: number // 0 until the text is extracted
+  version?: number // goes up with every change; missing from an older server
   error: string | null // why it failed
   chunks: number // this and the fields below are set once ready
   pages: number | null
@@ -67,15 +68,15 @@ export const SEARCH_K = 5
 // Mirror MAX_HISTORY_TURNS and MAX_HISTORY_ANSWER_CHARS in rag/chat.py.
 export const MAX_HISTORY_TURNS = 4
 export const MAX_HISTORY_ANSWER_CHARS = 2000
-// Mirror the limits in rag/parsing.py, rag/uploads.py and api/main.py (UPLOAD_LIMIT).
+// Mirror the formats in rag/parsing.py and UPLOAD_LIMIT in api/main.py.
 export const UPLOAD_ACCEPT = '.pdf,.docx,.txt,.md,.png,.jpg,.jpeg,.webp'
-export const MAX_UPLOAD_MB = 50
 export const UPLOADS_PER_HOUR = 5
 
 // Cloud Run scales to zero: a cold start holds the first request for 60 to 90 s,
 // so every timeout leaves room for one.
 export const HEALTH_TIMEOUT_MS = 30_000
 const SEARCH_TIMEOUT_MS = 100_000
+const STATUS_TIMEOUT_MS = 45_000 // held for up to 20 s, then a busy CPU to answer it
 // A follow-up is two model calls with retries; Cloud Run gives up at 300 s anyway.
 const ASK_TIMEOUT_MS = 300_000
 // Only the transfer: the document is read afterwards, in the background.
@@ -193,7 +194,8 @@ async function request<T>(
   }
 }
 
-export function health(): Promise<{ status: string }> {
+// max_upload_mb is missing from an older server, which then checks the size alone.
+export function health(): Promise<{ status: string; max_upload_mb?: number }> {
   return request('/health', {}, HEALTH_TIMEOUT_MS)
 }
 
@@ -250,8 +252,11 @@ export function deleteDocument(id: string): Promise<void> {
   return request(`/documents/${encodeURIComponent(id)}`, { method: 'DELETE' }, SEARCH_TIMEOUT_MS)
 }
 
-export function documentStatus(id: string): Promise<DocumentStatus> {
-  return request(`/documents/${encodeURIComponent(id)}`, {}, HEALTH_TIMEOUT_MS)
+// With `seen`, the version of the last answer, the server holds the request until something
+// changes, for up to 20 s (PROGRESS_WAIT_SECONDS in api/main.py).
+export function documentStatus(id: string, seen?: number): Promise<DocumentStatus> {
+  const query = seen === undefined ? '' : `?seen=${seen}`
+  return request(`/documents/${encodeURIComponent(id)}${query}`, {}, STATUS_TIMEOUT_MS)
 }
 
 export function uploadDocument(file: File): Promise<DocumentStatus> {

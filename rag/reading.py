@@ -42,6 +42,7 @@ class Reading:
     started: bool = False
     done: int = 0  # sections indexed
     total: int = 0  # 0 until the text is extracted
+    version: int = 0  # goes up with every change above, so a client can wait for the next
     result: UploadResult | None = None
     error: str | None = None
     finished_at: float | None = None
@@ -98,6 +99,7 @@ class ReadingQueue:
             if job.cancelled.is_set():
                 raise UploadCancelledError
             job.done, job.total = done, total
+            job.version += 1  # only this thread writes it
 
         job.started = True
         try:

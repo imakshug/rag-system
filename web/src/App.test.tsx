@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
 import type { AskResponse } from './api'
@@ -465,6 +465,64 @@ describe('App', () => {
     expect(await screen.findByRole('button', { name: /Drop a document or image here/ })).toBeTruthy()
     expect(fetchMock.mock.calls.at(-1)?.[1]?.method).toBe('DELETE')
     expect(sessionStorage.getItem('rag.reading')).toBeNull()
+  })
+
+  it('keeps one progress request open at a time and says what it has seen', async () => {
+    sessionStorage.clear()
+    const asked: (string | null)[] = []
+    let answer: (response: Response) => void = () => {}
+    mockApi({
+      '/health': healthy,
+      '/documents': accepted,
+      [documentPath]: (url) => {
+        asked.push(url.searchParams.get('seen'))
+        return new Promise<Response>((resolve) => (answer = resolve))
+      },
+    })
+    const reading = { ...uploaded, status: 'reading', total: 90, chunks: 0 }
+    render(<App />)
+    await uploadFile()
+    await waitFor(() => expect(asked).toEqual([null]))
+    answer(json({ ...reading, done: 32, version: 2 }))
+    expect(await screen.findByText('32 of 90 sections')).toBeTruthy()
+    expect(screen.getByText(/Keep this page open/)).toBeTruthy()
+    // The next request leaves at once: a timer would leave the server without CPU.
+    await waitFor(() => expect(asked).toEqual([null, '2']), { timeout: 500 })
+    answer(json({ ...reading, done: 64, version: 3 }))
+    await waitFor(() => expect(asked).toEqual([null, '2', '3']), { timeout: 500 })
+    answer(json(uploaded))
+    expect(await screen.findByLabelText('Your question about notes.md')).toBeTruthy()
+    expect(asked).toHaveLength(3)
+  })
+
+  it('does not flood a server that answers at once with nothing new', async () => {
+    sessionStorage.clear()
+    let calls = 0
+    mockApi({
+      '/health': healthy,
+      '/documents': accepted,
+      [documentPath]: () => {
+        calls++
+        return json({ ...uploaded, status: 'reading', done: 1, total: 9, version: 1 })
+      },
+    })
+    render(<App />)
+    await uploadFile()
+    await screen.findByText('1 of 9 sections')
+    await new Promise((r) => setTimeout(r, 300))
+    expect(calls).toBe(2)
+  })
+
+  it('shows and applies the size limit the server gives', async () => {
+    sessionStorage.clear()
+    const fetchMock = mockApi({ '/health': () => json({ status: 'ok', max_upload_mb: 1 }) })
+    render(<App />)
+    await screen.findByText(READY)
+    expect(screen.getByText(/WEBP, up to 1 MB\./)).toBeTruthy()
+    const big = new File([new Uint8Array(1_000_001)], 'big.txt')
+    fireEvent.change(screen.getByLabelText('Upload a document or image'), { target: { files: [big] } })
+    expect(await screen.findByText('The file was not accepted: it is larger than 1 MB.')).toBeTruthy()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
   it.each([

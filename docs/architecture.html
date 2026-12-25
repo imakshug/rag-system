@@ -288,10 +288,10 @@ about 556 MB memory.</p>
   <tr><td><code>GET /documents/{id}/images/{n}</code></td><td>JPEG preview of an uploaded image</td><td>none</td><td>404, 422, 503</td></tr>
   <tr><td><code>DELETE /documents/{id}</code></td><td>Delete an upload</td><td>none</td><td>404, 503</td></tr>
 </table>
-<p>An upload is received with a byte count (50 MB) and checked by extension, and the request
+<p>An upload is received with a byte count (50 MB, 30 on Cloud Run) and checked by extension, and the request
 ends there. A background thread takes one file at a time: it checks the content, parses it
 (1,000 PDF pages; DOCX expansion capped), chunks it (3,000 chunks), embeds it and stores it in the
-<code>documents</code>, <code>chunks</code>, <code>images</code> and <code>files</code> tables; the page polls for progress.
+<code>documents</code>, <code>chunks</code>, <code>images</code> and <code>files</code> tables; the page follows the progress with one request held open.
 A search loads that document's rows, keeps the last four documents in memory for an hour, and
 runs the same hybrid search as the FastAPI docs. Uploads are deleted after 7 days without use,
 or earlier when there are more than 500 or they pass 600 MB together.</p>

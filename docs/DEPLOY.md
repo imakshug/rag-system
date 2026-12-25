@@ -28,7 +28,7 @@ Done by you: Google Cloud project `rag-demo-518606`, Google Cloud CLI installed,
 |---|---|---|
 | Audience | Portfolio demo for recruiters and hiring managers | Professional, industry-standard stack |
 | Backend host | FastAPI in Docker on Google Cloud Run, region `us-east1`, scale to zero | Only free option that fits about 0.9 GB of models; costs $0 when idle |
-| Cloud Run flags | `--memory 2Gi --max-instances 1 --concurrency 4 --cpu-boost` | Memory headroom; max-instances caps cost |
+| Cloud Run flags | `--memory 2Gi --max-instances 1 --concurrency 10 --cpu-boost` | Memory headroom; max-instances caps cost |
 | Frontend host | React (Vite + TypeScript) in `web/` on Cloudflare Pages | Free static hosting with a preview build for each pull request |
 | Upload storage (D1b) | Postgres on Neon's free plan: `production` branch (Neon's default) for Cloud Run, `dev` branch for local work | Survives Cloud Run restarts; no overage billing |
 | Upload search | Load one document's chunks from Postgres and run the existing hybrid search in process (no pgvector) | Chroma stays the only vector store |
@@ -64,7 +64,7 @@ Full reasoning: [PLAN.md, Deployment and uploads](PLAN.md#deployment-and-uploads
 | Web page redesigned as a chat (sidebar, drop zone, animations), no FastAPI sample in the UI, "Delete document" removes the stored file | Done 2026-12-23, `c4930b2` | 16 web tests; live upload, question, follow-up and delete through the API. Not reviewed in a browser by Claude |
 | Fixes: NUL characters in PDF text; follow-ups could outlast the page's wait (rewrite now has a 30 s timeout, page waits 300 s) | Done 2026-12-23 | 371 Python tests (4 skipped), 16 web tests; PDF case simulated, not reproduced with a real file |
 | D1c: image support (`rag/images.py`, `images` table, previews in source cards) | Done 2026-12-23 | 391 Python tests (5 skipped, including 4 Postgres tests that need `TEST_DATABASE_URL`) and 17 web tests pass; one real run against Neon `dev` with a PNG (upload 12.7 s) and a two-page PDF (16.9 s), both cited with preview, then deleted. Not measured on Cloud Run or with 20 images |
-| Full books: 50 MB, 1,000 pages and 3,000 sections; background reading with progress (`rag/reading.py`); original file kept and viewable; recent documents cached in memory | Done 2026-12-23 | 404 Python tests (7 skipped; the 6 Postgres ones pass against Neon `dev`) and 21 web tests. See PLAN.md, "Background reading". **Not ready for Cloud Run**: see "Before deploying background reading" |
+| Full books: 50 MB, 1,000 pages and 3,000 sections; background reading with progress (`rag/reading.py`); original file kept and viewable; recent documents cached in memory | Done 2026-12-23 | 404 Python tests (7 skipped; the 6 Postgres ones pass against Neon `dev`) and 21 web tests. See PLAN.md, "Background reading". For Cloud Run see "Before the first deploy: three Cloud Run problems" |
 | D2: React frontend (`web/`), Web CI | Done | `e7b4d2a`; Web, Image and CI passed; local end-to-end test with one real answer (11 s, $0.0002) |
 | Google Cloud project created | Done | `rag-demo-518606` |
 | Google Cloud CLI installed and signed in, project set | Done | `gcloud config list` |
@@ -118,7 +118,7 @@ What the setup script creates, and why:
 
 Repo variables the Deploy workflow reads (`gh variable set`, none secret): `GCP_PROJECT_ID`, `GCP_REGION`, `GCP_WIF_PROVIDER`, `GCP_DEPLOYER_SA`, `GCP_RUNTIME_SA`, `CLOUD_RUN_SERVICE`, `OPENROUTER_MODEL`, `ALLOWED_ORIGINS` (comma-separated; empty allows no browser origin), `USE_DATABASE_URL` (`true` only after the `DATABASE_URL` secret has a version; a secret with no version fails the deploy), optional `CLOUD_RUN_CPU` (default `1`) and `DEPLOY_ON_PUSH` (`true` also deploys every push to main; default off).
 
-Deploy settings: `--memory 2Gi --cpu 1 --cpu-boost --cpu-throttling --min-instances 0 --max-instances 1 --concurrency 4 --timeout 300`, public, HTTP startup probe on `/health` every 10 s for up to 240 s (start-up measured 14 to 74 s elsewhere). CPU 1 rather than 2: the free tier is 180,000 vCPU-seconds and 360,000 GiB-seconds a month; at 2 GiB memory both run out after 50 instance-hours with 1 vCPU, while 2 vCPU halves that to 25 hours. Reranker latency on 1 vCPU is **not measured**: if `/search` p95 or the time to answer is too slow, set `CLOUD_RUN_CPU=2`, redeploy and measure again.
+Deploy settings: `--memory 2Gi --cpu 1 --cpu-boost --cpu-throttling --min-instances 0 --max-instances 1 --concurrency 10 --timeout 300`, `MAX_UPLOAD_MB=30`, public, HTTP startup probe on `/health` every 10 s for up to 240 s (start-up measured 14 to 74 s elsewhere). CPU 1 rather than 2: the free tier is 180,000 vCPU-seconds and 360,000 GiB-seconds a month; at 2 GiB memory both run out after 50 instance-hours with 1 vCPU, while 2 vCPU halves that to 25 hours. Reranker latency on 1 vCPU is **not measured**: if `/search` p95 or the time to answer is too slow, set `CLOUD_RUN_CPU=2`, redeploy and measure again.
 
 Steps:
 
@@ -128,7 +128,7 @@ Steps:
 4. **User or Claude:** start the deploy: `gh workflow run deploy.yml --ref main`, then `gh run watch`. The job builds the image, pushes it to GHCR, deploys, checks `/health` and writes the URL to the job summary. **The first run fails at the deploy step** because a new GitHub package starts private: make `rag-system-api` public once (GitHub > Packages > rag-system-api > Package settings > Change visibility), then re-run.
 5. **Claude:** verify:
    - `gcloud run services describe rag-api --region us-east1 --format="value(status.url)"`
-   - `curl -s <URL>/health` returns `{"status":"ok"}`
+   - `curl -s <URL>/health` returns `{"status":"ok","max_upload_mb":30}`
    - `gcloud run services logs read rag-api --region us-east1 --limit 50` shows no out-of-memory or start-up errors
 6. **Claude:** after 15+ minutes with no traffic: `python scripts/measure.py <URL>` (add `--ask` for one paid `/ask` call). Paste the table into "Measurements" below and into PLAN.md. Check memory in Cloud Run > Metrics (container memory utilisation).
 7. **User:** Cloudflare Pages (below), then set `ALLOWED_ORIGINS` to the Pages URL and run step 4 again.
@@ -162,14 +162,52 @@ Connect the repo only after the Cloud Run URL exists: `VITE_API_URL` is baked in
 
 No Pages workflow: Cloudflare's Git integration builds every push and gives each pull request a preview. More detail in `web/README.md`.
 
-## Before deploying background reading
+## Before the first deploy: three Cloud Run problems
 
-Works locally. Two Cloud Run limits have to be solved first; nothing is chosen yet:
+Chosen and built 2026-12-25: option A for each problem. **Still open:** run the Memory workflow, then pick 2 or 4 GiB. Prices are for `us-east1`, read from Google's pages that day ([pricing](https://cloud.google.com/run/pricing), [limits](https://docs.cloud.google.com/run/quotas), [billing settings](https://docs.cloud.google.com/run/docs/configuring/billing-settings), [memory](https://docs.cloud.google.com/run/docs/configuring/services/memory-limits)); check them again before deploying.
 
-1. **CPU after the response.** `--cpu-throttling` leaves almost no CPU once `POST /documents` has answered, so reading would stall. Options: Cloud Tasks calling the API to do the reading inside a request, or always-allocated CPU (leaves the free tier sooner). Check the cost before choosing.
-2. **Request size.** Cloud Run refuses HTTP/1 requests over 32 MiB, and uvicorn only speaks HTTP/1. Either cap uploads at 30 MB in production or upload straight to object storage. Responses over 32 MiB (opening a large original) need streaming.
+### 1. Reading stops once the upload is answered
 
-Reading speed on 1 vCPU was measured at 0.75 s per section elsewhere: a 300-page book would take about 7 minutes, a 1,000-page one about 25.
+With request-based billing (`--cpu-throttling`) the container has CPU only while a request is open. `POST /documents` answers at once, so the background reading would stall. At 0.75 s per section on one CPU, a 300-page book needs about 7 minutes and a 1,000-page one about 25.
+
+| Option | Work | Cost | Catch |
+|---|---|---|---|
+| **A. Hold the progress request open (built)** | Small: `GET /documents/{id}?seen=<version>` answers when progress changes or after 20 s, and the page asks again at once, without a timer, because browsers slow the timers of hidden tabs | $0 within the free tier | Reading pauses if the page is closed, and is lost if Cloud Run stops the container meanwhile |
+| B. Instance-based billing | One flag | Free for about 62 hours of container life a month at 2 GiB, 31 at 4 GiB; idle time after each visit (up to 15 minutes) counts. If bots kept it awake all month: about $53 to $63 | Can leave $0; a closed page still gets at most about 15 minutes |
+| C. Cloud Tasks doing the reading in a request | Large: a queue, a protected endpoint, and the file stored before it is read | $0 (first million operations a month free) | A task may run 30 minutes at most, so the longest books are close to the limit |
+
+A held request uses one of the `--concurrency` places, so that went from 4 to 10. The page now says to keep it open while a document is read; a reload carries on.
+
+### 2. Files over 32 MiB are refused
+
+Cloud Run refuses larger HTTP/1 requests, and uvicorn speaks only HTTP/1. The app allows 50 MB.
+
+| Option | Work | Cost | Catch |
+|---|---|---|---|
+| **A. Limit of 30 MB on the public site (built)** | Small: `MAX_UPLOAD_MB`, which the page reads from `/health` | $0 | Large scanned books are refused, with a clear message |
+| B. Send the file in pieces | Medium: new endpoints, and unfinished uploads to limit and clean up | $0 | More to go wrong on a slow phone; opening a file over 32 MiB needs a streamed response |
+| C. HTTP/2 with another server (Hypercorn) | Medium: replaces uvicorn and the access-log filter that hides document IDs | $0 | Not verified: its documentation describes HTTP/2 without TLS only through an upgrade request, which may not be what Cloud Run sends |
+| D. Upload straight to Cloud Storage | Large: signed links, cross-origin rules, clean-up | Not checked | One more place where user files are kept |
+
+50 MB stays the limit when running locally. B is the next step if visitors really hit the limit.
+
+### 3. Memory is close to the limit
+
+The local peak was about 1.8 GB of a planned 2 GiB, measured on Windows. A container over its limit is killed. Files written to disk also count as memory on Cloud Run, so an upload can count twice.
+
+| Option | Work | Cost | Catch |
+|---|---|---|---|
+| **A. Measure first (built, not run yet)** | Small: `gh workflow run memory.yml` runs the image with 2 GB and 1 CPU, reads a PDF of 1,000 pages and 28 MB with 20 very large images while 3 more wait and a search runs every 30 s, and writes the peak to the run summary | $0 | Close to Cloud Run, not identical |
+| **B. 4 GiB if the peak is over 1.5 GiB** | One flag; 4 GiB is the most one CPU allows | Free hours drop from 50 to 25 a month; after that about $0.12 an hour instead of $0.10 | Less room in the free tier |
+| C. Turn the reranker off | One setting | $0 | Worse search order; the fallback already named in the kill criteria |
+
+### Order
+
+1. Done 2026-12-25: upload limit setting, held progress requests, concurrency 10, Memory workflow.
+2. Run the Memory workflow, and pick 2 or 4 GiB. It has no model key, so summaries and image descriptions are not in the measurement.
+3. After billing: deploy, read a 300-page book on the real site, then check progress, memory and the bill.
+
+With request-based billing and 4 GiB, 25 free hours cover about 200 books of 300 pages a month, questions and cold starts not counted. The free tier is shared by every project on the same billing account.
 
 ## Before going public: Cloud Run request logs
 
@@ -188,7 +226,7 @@ Afterwards, check in Logs Explorer that a new `/search` request does not appear.
 
 - The API's rate limits are held in memory per instance. That's fine at `max-instances=1`; they'd need a shared store before scaling out.
 - Start-up loads the models and warms the reranker: 73.8 s locally, about 14 s in GitHub CI. The Cloud Run cold start is not measured yet.
-- Local private memory is about 1.38 GB, close to the 2 GiB limit. Measure on Cloud Run.
+- Local private memory is about 1.38 GB at rest and peaked at about 1.8 GB, close to the 2 GiB limit; see "three Cloud Run problems".
 - The corpus fingerprint is computed twice at start-up (0.33 s); left as is.
 - Include markers (`{* ... *}`) stay in the stored chunks; the frontend shows `[code example not included]` instead.
 - `chunks` gets three columns by `ADD COLUMN IF NOT EXISTS` on first database use: `page`, `page_end` (nullable) and `summary` (default false). No manual migration.

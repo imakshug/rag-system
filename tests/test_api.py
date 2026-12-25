@@ -78,7 +78,7 @@ def client() -> Iterator[TestClient]:
 def test_health(client: TestClient) -> None:
     response = client.get("/health")
     assert response.status_code == 200
-    assert response.json() == {"status": "ok"}
+    assert response.json() == {"status": "ok", "max_upload_mb": 50}
 
 
 def test_retriever_is_closed_on_shutdown() -> None:

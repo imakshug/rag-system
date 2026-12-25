@@ -412,8 +412,8 @@ D1c added image uploads (PNG, JPG, WEBP) and images inside PDF and DOCX: the mod
 
 Background reading (2026-12-23): full books need minutes of embedding, more than one request should hold.
 
-- Limits: 50 MB, 1,000 PDF pages, 3,000 sections per file; all uploads together 600 MB, least recently used evicted first.
-- `POST /documents` answers 202 at once; one background thread reads files in turn (at most 5 unfinished) and reports sections done. The page polls every second at first, then every 4 seconds, survives a reload and can cancel.
+- Limits: 50 MB (30 on Cloud Run, `MAX_UPLOAD_MB`), 1,000 PDF pages, 3,000 sections per file; all uploads together 600 MB, least recently used evicted first.
+- `POST /documents` answers 202 at once; one background thread reads files in turn (at most 5 unfinished) and reports sections done. The page keeps one request open that is answered when something changes or after 20 s (since 2026-12-25; before, it polled every 1 to 4 seconds), survives a reload and can cancel.
 - Jobs are in memory rather than Postgres or Redis: one instance, and a lost job only means uploading again. Finished documents are found in Postgres after a restart.
 - The original file is stored in a `files` table and opened with `GET /documents/{id}/file`: PDF, text and images show in the browser, DOCX downloads.
 - The 4 most recently used documents stay in memory for an hour, so a question does not reload a whole book from the database.
